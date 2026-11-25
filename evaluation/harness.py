@@ -126,17 +126,17 @@ def agent_generation_config(timeout: int | None = MODEL_REQUEST_SECONDS) -> Gene
 
 def model_from_env(model: str = BASE_MODEL, *, timeout: int | None = MODEL_REQUEST_SECONDS):
     """Use the drawing endpoint without changing global OpenAI/judge credentials."""
-    if (model_url().rstrip("/") in (LOCAL_MODEL_URL, OPENROUTER_MODEL_URL)
+    direct_tinker = is_direct_tinker()
+    if (direct_tinker or model_url().rstrip("/") in (LOCAL_MODEL_URL, OPENROUTER_MODEL_URL)
             or urlparse(model_url()).hostname in ("127.0.0.1", "localhost", "::1")):
-        # Inspect's OpenAI provider classifies unknown names (including Qwen
-        # and artsy/* aliases) as frontier OpenAI models and drops temperature.
-        # Its generic compatible provider preserves the actual wire model and
-        # sampling parameters.
+        # Keep the wire model, temperature, and system message role for
+        # OpenAI-compatible endpoints such as Tinker.
+        provider = "tinker" if direct_tinker else "artsy"
         client_options = {}
         if timeout is None:
             from openai import DefaultAsyncHttpxClient
             client_options["http_client"] = DefaultAsyncHttpxClient(timeout=None)
-        return get_model(f"openai-api/artsy/{model}", config=agent_generation_config(timeout), client_timeout=timeout,
+        return get_model(f"openai-api/{provider}/{model}", config=agent_generation_config(timeout), client_timeout=timeout,
                          base_url=model_url(), api_key=_model_api_key(),
                          responses_api=False, stream=False, **client_options)
     return get_model(f"openai/{model}", config=agent_generation_config(timeout), client_timeout=timeout, base_url=model_url(),

@@ -1,8 +1,11 @@
 """The host agent configures endpoint credentials without changing judge keys."""
 
+import asyncio
 import os
 import unittest
 from unittest.mock import patch
+
+from inspect_ai.model import ChatMessageSystem
 
 from evaluation.harness import TINKER_MODEL_URL, OPENROUTER_MODEL_URL, drawing_task, model_from_env
 
@@ -76,16 +79,23 @@ class HostModelAuthTests(unittest.TestCase):
             self.assertEqual(dict(os.environ), before)
 
     def test_direct_tinker_uses_tinker_key_and_disables_thinking(self):
+        model_id = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
         with patch.dict(os.environ, {
             "ARTSY_MODEL_URL": TINKER_MODEL_URL,
             "TINKER_API_KEY": "test-tinker-key",
             "OPENAI_API_KEY": "independent-judge-key",
         }, clear=True):
-            model = model_from_env()
+            model = model_from_env(model_id)
             self.assertEqual(model.api.api_key, "test-tinker-key")
             self.assertEqual(model.api.base_url, TINKER_MODEL_URL)
             self.assertFalse(model.model_args["responses_api"])
             self.assertEqual(os.environ["OPENAI_API_KEY"], "independent-judge-key")
+            params = model.api.completion_params(model.config, tools=True)
+            self.assertEqual(params["model"], model_id)
+            self.assertEqual(params["temperature"], 0)
+            self.assertEqual(params["reasoning_effort"], "none")
+            messages = asyncio.run(model.api.messages_to_openai([ChatMessageSystem(content="Draw a circle")]))
+            self.assertEqual(messages[0]["role"], "system")
             task = drawing_task([{"id": "smoke", "prompt": "Draw a circle", "seed": 0}],
                                 "/tmp/artsy-test-artifacts")
             self.assertEqual(task.config.reasoning_effort, "none")
