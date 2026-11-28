@@ -312,7 +312,8 @@ def convert_native_record(record: dict, root: Path, loss_policy: str = LOSS_POLI
     return {"id": rid, "messages": result, "trainable_message_indices": indices, "tools": TOOLS}
 
 
-def convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY) -> dict:
+def convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY, *,
+                   omit_teacher_thinking: bool = False) -> dict:
     from drawing.agent_contract import SFT_MAX_TURNS
     # Historical JSON collection can contain extra malformed teacher replies
     # that are omitted during conversion. They still consumed model turns.
@@ -321,14 +322,15 @@ def convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY) -> 
         collected_turns += bool(record.get('submission', {}).get('completion'))
         if collected_turns > SFT_MAX_TURNS:
             raise ValueError(f"{record['id']}: trajectory exceeds {SFT_MAX_TURNS} teacher turns ({collected_turns})")
-    example = _convert_record(record, root, loss_policy)
+    example = _convert_record(record, root, loss_policy, omit_teacher_thinking=omit_teacher_thinking)
     turns = sum(m['role'] == 'assistant' for m in example['messages'])
     if turns > SFT_MAX_TURNS:
         raise ValueError(f"{record['id']}: trajectory exceeds {SFT_MAX_TURNS} assistant turns ({turns})")
     return example
 
 
-def _convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY) -> dict:
+def _convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY, *,
+                    omit_teacher_thinking: bool = False) -> dict:
     if loss_policy not in LOSS_POLICIES:
         raise ValueError(f"Unknown loss policy: {loss_policy}")
     rid = record["id"]
@@ -338,7 +340,9 @@ def _convert_record(record: dict, root: Path, loss_policy: str = LOSS_POLICY) ->
         raise ValueError(f"{rid}: API documentation changed since generation")
     if record.get('trajectoryFormat') == 'mini-swe-bash-v1':
         from training.mini_data import convert_mini_record
-        return convert_mini_record(record, root, loss_policy)
+        return convert_mini_record(record, root, loss_policy, omit_teacher_thinking=omit_teacher_thinking)
+    if omit_teacher_thinking:
+        raise ValueError("--omit-teacher-thinking requires mini-swe-bash-v1 trajectories")
     if loss_policy == 'error-aware':
         raise ValueError("Error-aware loss masking requires mini-swe-bash-v1 trajectories")
     if record.get('trajectoryFormat') == 'drawing-tools-v1':
@@ -490,12 +494,14 @@ def is_observed_repair(record: dict) -> bool:
     return False
 
 
-def load_examples(path: Path, loss_policy: str = LOSS_POLICY) -> tuple[list[dict], dict]:
+def load_examples(path: Path, loss_policy: str = LOSS_POLICY, *,
+                  omit_teacher_thinking: bool = False) -> tuple[list[dict], dict]:
     path = path.resolve()
     records = [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
     if not records or len({r["id"] for r in records}) != len(records):
         raise ValueError("Training dataset is empty or contains duplicate record IDs")
-    examples = [convert_record(record, path.parent, loss_policy) for record in records]
+    examples = [convert_record(record, path.parent, loss_policy, omit_teacher_thinking=omit_teacher_thinking)
+                for record in records]
     masked = [sum(m["role"] == "assistant" for m in e["messages"])
               - len(e["trainable_message_indices"]) for e in examples]
     return examples, {
@@ -503,6 +509,10 @@ def load_examples(path: Path, loss_policy: str = LOSS_POLICY) -> tuple[list[dict
         "records": len(records), "examples": len(examples),
         "batch_unit": "trajectory",
         "loss_policy": loss_policy,
+        **({"omit_teacher_thinking": True,
+            "omitted_teacher_summaries": sum(bool(step["completion"].get("reasoning"))
+                                             for record in records for step in record["trace"])}
+           if omit_teacher_thinking else {}),
         "editing_supervision": ("mask observed failing source edits; preserve repairs and context"
                                 if loss_policy == "error-aware"
                                 else "all executed actions for cumulative mini-SWE edits"),

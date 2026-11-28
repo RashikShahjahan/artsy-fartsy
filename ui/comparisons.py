@@ -87,6 +87,8 @@ def packet(root, name):
     if not confined(root, directory(root, name) / 'manifest.json').is_file():
         return pending_packet(root, name)
     folder, data = manifest(root, name)
+    hpsv3 = data.get('score_type') == 'hpsv3'
+    roles = data.get('roles', ['base', 'sft'])
     pairs = []
     for item in data['pairs']:
         sid = item['id']
@@ -99,20 +101,38 @@ def packet(root, name):
             if record.get('fingerprint') != data['fingerprint']:
                 record = None
         members = {}
-        for role in data.get('roles', ['base', 'sft']):
+        for role in roles:
             if not re.fullmatch(r'[a-z][a-z0-9_]{0,39}', role):
                 raise ValueError('Invalid model role.')
             member = item['members'][role]
+            scores = record['scores'][role] if record else None
+            if hpsv3:
+                score_path = confined(root, folder / 'records' / role / f'{sid}-1.json')
+                if score_path.is_file():
+                    saved = json.loads(score_path.read_text())
+                    if (saved['prompt'] == item['prompt']
+                            and saved.get('imageHash') == member['image_sha256']
+                            and saved['hpsv3Model'] == data['model']):
+                        scores = saved['scores']
             members[role] = {'outcome': member['outcome'],
                 'image_url': f'/api/comparisons/{quote(name)}/images/{quote(sid)}/{role}'
                     if member.get('image') else None,
-                'scores': record['scores'][role] if record else None}
+                'scores': scores}
+        preferred = record['preferred'] if record else None
+        if hpsv3 and all(member['scores'] is not None for member in members.values()):
+            scored = {role: member['scores']['hpsv3_score'] for role, member in members.items()
+                      if 'hpsv3_score' in member['scores']}
+            if scored:
+                winners = [role for role, score in scored.items() if score == max(scored.values())]
+                preferred = winners[0] if len(winners) == 1 else 'tie'
+            else:
+                preferred = 'neither'
         pairs.append({'id': sid, 'prompt': item['prompt'], 'members': members,
-                      'preferred': record['preferred'] if record else None,
+                      'preferred': preferred,
                       'comparison': record['comparison'] if record else None,
                       'labels': record['label_mapping'] if record else None})
-    return {'id': name, 'models': dict(zip(data.get('roles', ['base', 'sft']), data['source_models'])),
-            'judge': data['model'], 'pairs': pairs}
+    return {'id': name, 'models': dict(zip(roles, data['source_models'])),
+            'judge': data['model'], 'pairs': pairs, **({'score_type': 'hpsv3'} if hpsv3 else {})}
 
 
 def image(root, name, sid, role):

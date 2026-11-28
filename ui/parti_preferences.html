@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Parti Preference Review · Artsy</title>
+  <link rel="stylesheet" href="/parti-preferences.css">
+  <script defer src="/parti-preferences.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="masthead">
+      <h1>Parti Preference Review</h1>
+      <p class="wordmark">Artsy</p>
+    </div>
+    <a class="download" href="/preferences.jsonl" download>Download JSONL <span aria-hidden="true">↓</span></a>
+  </header>
+  <main>
+    <div class="review-bar">
+      <div class="progress">
+        <span id="progress-label">Loading pairs…</span>
+        <progress id="progress" max="1" value="0" aria-label="Pairs reviewed"></progress>
+      </div>
+      <nav aria-label="Review navigation">
+        <button id="previous" type="button" disabled>← Previous</button>
+        <button id="next" type="button" disabled>Next →</button>
+        <button id="unreviewed" type="button" disabled>Next unreviewed</button>
+      </nav>
+    </div>
+    <p id="error" class="error" role="alert" hidden></p>
+    <p id="empty" hidden>No pairs are available for review.</p>
+    <section id="comparison" aria-labelledby="prompt-label" hidden>
+      <div class="prompt-panel">
+        <div class="prompt-meta">
+          <h2 id="prompt-label">Drawing prompt</h2>
+          <span id="pair-number"></span>
+        </div>
+        <p id="prompt"></p>
+      </div>
+      <div class="art-grid">
+        <article class="art-card" aria-labelledby="title-a">
+          <div class="art-title">
+            <h2 id="title-a">Drawing A</h2>
+            <span id="saved-a" class="saved" hidden>Selected</span>
+          </div>
+          <button id="zoom-a" class="art-frame" type="button" aria-label="Enlarge Drawing A" disabled></button>
+          <button id="choose-a" class="choose" type="button" aria-pressed="false">Choose A</button>
+        </article>
+        <article class="art-card" aria-labelledby="title-b">
+          <div class="art-title">
+            <h2 id="title-b">Drawing B</h2>
+            <span id="saved-b" class="saved" hidden>Selected</span>
+          </div>
+          <button id="zoom-b" class="art-frame" type="button" aria-label="Enlarge Drawing B" disabled></button>
+          <button id="choose-b" class="choose" type="button" aria-pressed="false">Choose B</button>
+        </article>
+      </div>
+      <div class="tie-row">
+        <button id="choose-tie" type="button" aria-pressed="false">Mark as a tie</button>
+      </div>
+    </section>
+    <p id="announcement" class="visually-hidden" role="status"></p>
+  </main>
+  <dialog id="image-dialog" aria-labelledby="dialog-title">
+    <div class="dialog-top">
+      <h2 id="dialog-title"></h2>
+      <form method="dialog"><button type="submit">Close</button></form>
+    </div>
+    <img id="dialog-image" alt="">
+  </dialog>
+</body>
+</html>

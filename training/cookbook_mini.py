@@ -18,6 +18,7 @@ from drawing.mini_session import DrawingSession, READ_SOURCE
 from drawing.model_profiles import resolve_model
 from drawing.vision import prepare_image
 from training.cookbook_env import DockerSession, _docker, encoder, MAX_PNG
+from training.sft import INKLING_MODEL
 
 
 def mini_tool_spec():
@@ -51,9 +52,10 @@ def _observation(content, model, renderer, max_length, revision):
             if image.format != "PNG" or not 1 <= image.width <= 4096 or not 1 <= image.height <= 4096:
                 raise ValueError("Invalid mini-SWE PNG")
             rgb = image.convert("RGB")
-        processor = encoder(model, renderer, max_length, revision).image_processor
-        converted.append({"type": "image", "image": prepare_image(
-            rgb, processor, vision=resolve_model(model)["vision"])})
+        if model != INKLING_MODEL:
+            processor = encoder(model, renderer, max_length, revision).image_processor
+            rgb = prepare_image(rgb, processor, vision=resolve_model(model)["vision"])
+        converted.append({"type": "image", "image": rgb})
     return converted if len(converted) > 1 else converted[0]["text"]
 
 

@@ -4,6 +4,7 @@ import asyncio
 import base64
 from io import BytesIO
 import importlib.util
+from importlib.metadata import version
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +13,7 @@ import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from PIL import Image
+from packaging.version import Version
 
 
 HAS_MINI = importlib.util.find_spec("minisweagent") is not None
@@ -124,6 +126,42 @@ class MiniHarnessTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(content[1], {"type": "image", "image": "vision-tokens"})
         self.assertEqual(prepare.call_args.kwargs, {"vision": "qwen"})
         self.assertEqual(prepare.call_args.args[0].size, (20, 15))
+
+    @unittest.skipUnless(importlib.util.find_spec("tml_renderers"),
+                         "Install the pinned Inkling renderer")
+    @unittest.skipUnless(Version(version("tinker-cookbook")) >= Version("0.7.1"),
+                         "Inkling requires Tinker Cookbook 0.7.1 or later")
+    async def test_inkling_rollout_uses_native_rgb_and_effort_zero(self):
+        from training.cookbook_env import ArtsyGroupBuilder, configure_concurrency
+        from training.cookbook_mini import _observation
+        from training.sft import INKLING_MODEL
+
+        png_io = BytesIO()
+        Image.new("RGBA", (20, 15)).save(png_io, "PNG")
+        url = "data:image/png;base64," + base64.b64encode(png_io.getvalue()).decode()
+        tool_content = _observation([{"type": "text", "text": "Return code: 0"},
+                                     {"type": "image_url", "image_url": {"url": url}}],
+                                    INKLING_MODEL, "tml_v0", 65535, None)
+        self.assertEqual(tool_content[1]["image"].mode, "RGB")
+        self.assertEqual(tool_content[1]["image"].size, (20, 15))
+
+        configure_concurrency(1, 1)
+        group = ArtsyGroupBuilder({"id": "a", "prompt": "Draw", "seed": 1},
+            1, 1, Path("/tmp/rl"), {}, 8192, 65535, False,
+            INKLING_MODEL, "tml_v0", harness="mini-swe")
+        try:
+            env, = await group.make_envs()
+            prompt, _ = await env.initial_observation()
+            messages = env.message_env.history
+            self.assertEqual(prompt.to_ints(),
+                             env.renderer.build_generation_prompt(messages, effort=0.0).to_ints())
+            self.assertNotEqual(prompt.to_ints(),
+                                env.renderer.build_generation_prompt(messages).to_ints())
+            self.assertEqual(env.rollout_limits.max_turns, 12)
+            self.assertEqual(env.rollout_limits.max_turn_tokens, 8192)
+            self.assertEqual(env.rollout_limits.max_trajectory_tokens, 65535)
+        finally:
+            await group.cleanup()
 
     def test_group_builder_constructs_mini_shell_tools(self):
         from training.cookbook_env import ArtsyGroupBuilder

@@ -334,6 +334,38 @@ class ConfigurationTests(unittest.TestCase):
 
     @unittest.skipUnless(importlib.util.find_spec("tinker_cookbook"),
                          "Install the pinned training dependencies")
+    def test_inkling_uses_free_checkpoint_for_policy_and_frozen_kl(self):
+        from training.data import digest
+        from training.grpo import load_run
+        from training.sft import INKLING_FREE_MODEL, INKLING_MODEL
+
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            dataset = directory / "prompts.jsonl"
+            dataset.write_text(json.dumps({"id": "draw", "prompt": "Draw a circle", "seed": 1}) + "\n")
+            checkpoint = directory / "final.json"
+            checkpoint.write_text(json.dumps({
+                "config": {"model": INKLING_FREE_MODEL, "renderer": "tml_v0",
+                           "lora_rank": 64, "tool_contract": "mini-swe",
+                           "image_size": "native", "thinking_effort": 0.0,
+                           "api_doc_sha256": digest(api_documentation().encode())},
+                "state_path": "tinker://sft/state", "sampler_path": "tinker://sft/sampler",
+            }))
+            args = parser().parse_args(["--dataset", str(dataset), "--init-checkpoint", str(checkpoint)])
+            specs, plan, total = load_run(args)
+            config = make_cookbook_config(args, specs, plan, total)
+
+        self.assertEqual(config.model_name, INKLING_MODEL)
+        self.assertEqual(config.load_checkpoint_path, "tinker://sft/state")
+        self.assertEqual(plan["hosted_model"], INKLING_FREE_MODEL)
+        self.assertEqual(config.kl_reference_config.base_model, INKLING_FREE_MODEL)
+        self.assertEqual(config.kl_reference_config.load_checkpoint_path, "tinker://sft/sampler")
+        self.assertEqual(config.max_tokens, 8192)
+        self.assertEqual(config.dataset_builder.max_tokens, 8192)
+        self.assertEqual(config.dataset_builder.max_length, 65535)
+
+    @unittest.skipUnless(importlib.util.find_spec("tinker_cookbook"),
+                         "Install the pinned training dependencies")
     def test_cookbook_uses_ppo_kl_and_sft_initialization(self):
         args = parser().parse_args(["--max-steps", "1", "--clip-epsilon", "0.1"])
         args.output_dir = Path("/tmp/artsy-rl-example")

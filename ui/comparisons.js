@@ -2,7 +2,7 @@
 (function () {
   "use strict";
   let roles = ["base", "sft"];
-  const titles = {base: "Base", sft: "SFT", rank32: "LoRA · rank 32", rank64: "LoRA · rank 64", rank128: "LoRA · rank 128"}, pageSize = 8;
+  const titles = {base: "Base", sft: "SFT", rank32: "LoRA · rank 32", rank64: "LoRA · rank 64", rank128: "LoRA · rank 128", seed42: "Seed 42", seed43: "Seed 43", seed44: "Seed 44"}, pageSize = 8;
   const title = role => titles[role] || role;
   let data = null, page = 0, loadVersion = 0;
   const $ = id => document.getElementById("comparison-" + id);
@@ -14,8 +14,15 @@
   };
   const both = pair => roles.every(role => pair.members[role].image_url);
   const scored = pair => roles.every(role => pair.members[role].scores?.adherence_score != null);
-  const adherence = pair => both(pair) && scored(pair) ? roles.map(role => pair.members[role].scores.adherence_score) : null;
-  const gain = pair => adherence(pair) ? Math.max(...adherence(pair)) - Math.min(...adherence(pair)) : null;
+  const hpsv3 = () => data?.score_type === "hpsv3";
+  const comparisonValues = pair => {
+    const values = roles.map(role => pair.members[role].scores?.[hpsv3() ? "hpsv3_score" : "adherence_score"]);
+    return both(pair) && values.every(Number.isFinite) ? values : null;
+  };
+  const gain = pair => {
+    const values = comparisonValues(pair);
+    return values ? Math.max(...values) - Math.min(...values) : null;
+  };
   const mean = (pairs, role, field) => pairs.length ? (pairs.reduce((sum, pair) => sum + pair.members[role].scores[field], 0) / pairs.length).toFixed(2) : "—";
   const generating = pair => Object.values(pair.members).some(member => member.finished === false);
   const missing = pair => Object.values(pair.members).some(member => member.finished !== false && !member.image_url);
@@ -40,6 +47,18 @@
       return;
     }
     const selected = scope();
+    if (hpsv3()) {
+      $("summary").replaceChildren(...roles.map(role => {
+        const available = selected.filter(pair => pair.members[role].image_url);
+        const scoredImages = available.filter(pair => Number.isFinite(pair.members[role].scores?.hpsv3_score));
+        const card = el("div", undefined, "comparison-stat");
+        card.append(el("span", title(role)), el("strong", mean(scoredImages, role, "hpsv3_score")),
+          el("small", "Mean HPSv3 · " + scoredImages.length + "/" + available.length + " images scored"));
+        return card;
+      }));
+      $("method").textContent = "HPSv3 scores each drawing against its prompt. Higher scores are better. Means include the valid images scored so far for each seed.";
+      return;
+    }
     const paired = selected.filter(pair => both(pair) && scored(pair));
     const stats = roles.map(role => {
       const wins = paired.filter(pair => pair.preferred === role).length;
@@ -60,7 +79,7 @@
     card.setAttribute("aria-label", title(role) + " output");
     const heading = el("div", undefined, "comparison-model");
     heading.append(el("h3", title(role)));
-    if (pair.preferred === role) heading.append(el("span", "Luna’s pick"));
+    if (pair.preferred === role) heading.append(el("span", hpsv3() ? "Highest HPSv3" : "Luna’s pick"));
     card.append(heading, el("small", data.models[role], "comparison-model-name"));
     if (member.image_url) {
       const button = el("button", undefined, "comparison-image"); button.type = "button";
@@ -76,13 +95,17 @@
       card.append(missing);
     }
     const scores = el("div", undefined, "comparison-scores");
-    for (const [field, title] of [["adherence_score", "Prompt adherence"], ["visual_quality_score", "Visual quality"]]) {
+    const metrics = hpsv3() ? [["hpsv3_score", "HPSv3"]] : [["adherence_score", "Prompt adherence"], ["visual_quality_score", "Visual quality"]];
+    for (const [field, title] of metrics) {
       const value = member.scores?.[field];
       const score = el("div", undefined, "comparison-score");
-      score.append(el("b", value == null ? "—" : value + " / 4"), el("span", title));
+      score.append(el("b", value == null ? "—" : hpsv3() ? value.toFixed(3) : value + " / 4"), el("span", title));
       scores.append(score);
     }
-    card.append(scores, el("p", member.scores?.comments || (member.finished === false ? "Drawing in progress; no final output yet." : member.image_url ? "Awaiting image scoring." : "No final image was submitted."), "comparison-comments"));
+    card.append(scores);
+    if (!hpsv3() || !member.scores) {
+      card.append(el("p", member.scores?.comments || (member.finished === false ? "Drawing in progress; no final output yet." : member.image_url ? "Awaiting image scoring." : "No final image was submitted."), "comparison-comments"));
+    }
     return card;
   }
   function render() {
@@ -98,7 +121,7 @@
     if (sort !== "original") pairs.sort((a, b) => {
       const ga = gain(a), gb = gain(b);
       if (ga === null || gb === null) return ga === gb ? 0 : ga === null ? 1 : -1;
-      return sort === "gain" ? gb - ga : Math.min(...adherence(a)) - Math.min(...adherence(b));
+      return sort === "gain" ? gb - ga : Math.min(...comparisonValues(a)) - Math.min(...comparisonValues(b));
     });
     const pages = Math.max(1, Math.ceil(pairs.length / pageSize)); page = Math.min(page, pages - 1);
     $("count").textContent = pairs.length + " of " + selected.length + " prompts";
@@ -113,7 +136,8 @@
       columns.style.setProperty("--comparison-models", roles.length);
       const verdict = el("footer", undefined, "comparison-verdict");
       const preferred = pair.preferred ? ({tie: "Tie", neither: "No output"}[pair.preferred] || title(pair.preferred)) : "Awaiting judgment";
-      verdict.append(el("strong", "Preferred: " + preferred), el("p", pair.comparison || (generating(pair) ? "Generation is in progress for this prompt." : "Judgment not yet saved.")));
+      if (hpsv3()) verdict.append(el("strong", pair.preferred ? "Highest HPSv3: " + preferred : "Awaiting HPSv3 scores"));
+      else verdict.append(el("strong", "Preferred: " + preferred), el("p", pair.comparison || (generating(pair) ? "Generation is in progress for this prompt." : "Judgment not yet saved.")));
       if (pair.labels) verdict.append(el("small", "Labels in Luna’s comments: " + Object.entries(pair.labels).map(([label, role]) => label + " = " + title(role)).join(" · ")));
       section.append(header, columns, verdict);
       return section;
@@ -139,13 +163,17 @@
       const subsets = [["all", "All prompts (" + data.pairs.length + ")"], ...(data.subsets || []).map(item => [item.id, item.label + " (" + item.count + ")"])];
       $("subset").replaceChildren(...subsets.map(([value, label]) => {const option = el("option", label); option.value = value; return option;}));
       $("subset").disabled = !data.subsets?.length;
-      const options = [["all", "All prompts"], ["both", "All final images"], ...roles.map(role => [role, title(role) + " preferred"]), ["tie", "Ties"], ["missing", "Missing final outputs"], ["pending", "Generation pending"], ["unjudged", "Awaiting scores"]];
+      const options = [["all", "All prompts"], ["both", "All final images"], ...roles.map(role => [role, title(role) + (hpsv3() ? " scored highest" : " preferred")]), ["tie", "Ties"], ["missing", "Missing final outputs"], ["pending", "Generation pending"], ["unjudged", "Awaiting scores"]];
       $("filter").replaceChildren(...options.map(([value, label]) => { const option = el("option", label); option.value = value; return option; }));
       if (previous) { $("subset").value = previous.subset; $("filter").value = previous.filter; page = previous.page; }
+      $("sort").options[1].textContent = hpsv3() ? "Largest HPSv3 spread" : "Largest adherence spread";
+      $("sort").options[2].textContent = hpsv3() ? "Lowest HPSv3 score" : "Lowest minimum adherence";
       summary(); render();
       $("browser").hidden = false; $("method").hidden = false;
       const missingCount = data.pairs.filter(missing).length, pendingCount = data.pairs.filter(generating).length;
-      $("status").textContent = "Judge: " + data.judge + " · " + data.pairs.filter(pair => pair.preferred !== null).length + "/" + data.pairs.length + " reviewed · " + pendingCount + " prompts generating · " + missingCount + " with missing final outputs · " + roles.length + " models";
+      const reviewed = data.pairs.filter(pair => pair.preferred !== null).length + "/" + data.pairs.length;
+      $("status").textContent = hpsv3() ? "HPSv3 · " + reviewed + " prompts fully scored · " + missingCount + " with missing final outputs"
+        : "Judge: " + data.judge + " · " + reviewed + " reviewed · " + pendingCount + " prompts generating · " + missingCount + " with missing final outputs · " + roles.length + " models";
       history.replaceState(null, "", "#comparison=" + encodeURIComponent(id));
     } catch (error) {
       if (version === loadVersion) $("status").textContent = error.message;

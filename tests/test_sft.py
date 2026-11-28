@@ -572,6 +572,27 @@ class TinkerTests(unittest.TestCase):
 
 @unittest.skipUnless(importlib.util.find_spec("tinker"), "Requires training/requirements.txt")
 class TinkerAPITests(unittest.TestCase):
+    def mock_service(self, client, model):
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import tinker
+
+        capabilities = SimpleNamespace(supported_models=[SimpleNamespace(model_name=model)])
+        service = MagicMock()
+        service.get_server_capabilities.return_value = capabilities
+        if hasattr(getattr(tinker, "RestClient", None), "get_server_capabilities"):
+            service.get_server_capabilities.side_effect = AssertionError("Use RestClient for capabilities")
+            rest_client_patch = patch.object(tinker, "RestClient", autospec=True)
+            self.addCleanup(rest_client_patch.stop)
+            rest_client = rest_client_patch.start().return_value
+            rest_client.get_server_capabilities.return_value.result.return_value = capabilities
+            client_future = MagicMock(spec=tinker.APIFuture)
+            client_future.result.return_value = client
+            client = client_future
+        service.create_lora_training_client.return_value = client
+        service.create_training_client_from_state_with_optimizer.return_value = client
+        return service
+
     def test_training_api_normalization_checkpoints_and_exact_resume_order(self):
         import contextlib
         import io
@@ -594,10 +615,7 @@ class TinkerAPITests(unittest.TestCase):
             client.forward_backward.return_value.result.return_value = SimpleNamespace(metrics={"loss:sum": 1.25})
             client.save_state.return_value.result.return_value = SimpleNamespace(path="tinker://run/weights/state")
             client.save_weights_for_sampler.return_value.result.return_value = SimpleNamespace(path="tinker://run/sampler_weights/final")
-            service = MagicMock()
-            service.get_server_capabilities.return_value = SimpleNamespace(supported_models=[SimpleNamespace(model_name=MODEL_ID)])
-            service.create_lora_training_client.return_value = client
-            service.create_training_client_from_state_with_optimizer.return_value = client
+            service = self.mock_service(client, MODEL_ID)
             with patch("tinker.ServiceClient", return_value=service), contextlib.redirect_stdout(io.StringIO()):
                 train(args, data, dict(manifest))
                 service.create_lora_training_client.assert_called_once_with(base_model=MODEL_ID, rank=32, seed=42)
@@ -660,10 +678,7 @@ class TinkerAPITests(unittest.TestCase):
             client.forward_backward.return_value.result.return_value = SimpleNamespace(metrics={})
             client.save_state.return_value.result.return_value = SimpleNamespace(path="tinker://state")
             client.save_weights_for_sampler.return_value.result.return_value = SimpleNamespace(path="tinker://sampler")
-            service = MagicMock()
-            service.get_server_capabilities.return_value = SimpleNamespace(supported_models=[SimpleNamespace(model_name=MODEL_ID)])
-            service.create_lora_training_client.return_value = client
-            service.create_training_client_from_state_with_optimizer.return_value = client
+            service = self.mock_service(client, MODEL_ID)
             with patch("tinker.ServiceClient", return_value=service), contextlib.redirect_stdout(io.StringIO()):
                 train(args, [datum], dict(manifest))
                 checkpoint = output / "checkpoint-000001.json"
@@ -708,10 +723,7 @@ class TinkerAPITests(unittest.TestCase):
             client.forward_backward.side_effect = [result, result, RuntimeError("interrupted")]
             client.save_state.return_value.result.return_value = SimpleNamespace(path="tinker://run/weights/state")
             client.save_weights_for_sampler.return_value.result.return_value = SimpleNamespace(path="tinker://run/sampler_weights/final")
-            service = MagicMock()
-            service.get_server_capabilities.return_value = SimpleNamespace(supported_models=[SimpleNamespace(model_name=MODEL_ID)])
-            service.create_lora_training_client.return_value = client
-            service.create_training_client_from_state_with_optimizer.return_value = client
+            service = self.mock_service(client, MODEL_ID)
             with patch("tinker.ServiceClient", return_value=service), contextlib.redirect_stdout(io.StringIO()):
                 with self.assertRaisesRegex(RuntimeError, "interrupted"):
                     train(args, [datum] * 4, dict(manifest))

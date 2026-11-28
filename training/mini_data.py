@@ -101,7 +101,7 @@ def edits_python_source(command: str) -> bool:
     )
 
 
-def convert_mini_record(record, root, loss_policy):
+def convert_mini_record(record, root, loss_policy, *, omit_teacher_thinking=False):
     from training.data import artifact
 
     rid = record['id']
@@ -134,6 +134,19 @@ def convert_mini_record(record, root, loss_policy):
     if (turns > SFT_MAX_TURNS or turns != record['generation']['modelTurns']
             or turns != len(record['trace'])):
         raise ValueError(f'{rid}: mini model turn count mismatch')
+    if omit_teacher_thinking:
+        assistant_messages = (message for message in messages if message.get('role') == 'assistant')
+        for turn, (message, step) in enumerate(zip(assistant_messages, record['trace'], strict=True), 1):
+            completion = step.get('completion')
+            if not isinstance(completion, dict):
+                raise ValueError(f'{rid}: missing mini completion for turn {turn}')
+            reasoning, text = completion.get('reasoning'), completion.get('text')
+            if any(value is not None and not isinstance(value, str) for value in (reasoning, text)):
+                raise ValueError(f'{rid}: invalid mini completion text for turn {turn}')
+            recorded = '\n'.join(value for value in (reasoning, text) if value)
+            if message.get('content') != recorded:
+                raise ValueError(f'{rid}: mini completion text mismatch for turn {turn}')
+            message['content'] = text or ''
     source = artifact(root, record['artifacts']['source'], record['sourceHash']).read_text()
     if source != record['code'] or not source.strip() or len(source.encode()) > 65536:
         raise ValueError(f'{rid}: mini final source mismatch')

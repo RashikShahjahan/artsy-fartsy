@@ -27,13 +27,15 @@ from training.hpsv3 import (REWARD_VERSION, normalized_reward, DEFAULT_LOWER,
                             DEFAULT_UPPER, DEFAULT_MINIMUM)
 from training.rlvr_reward import RLVR_ALGORITHM, RLVR_REWARD_VERSION
 from training.rl_split import stage_specs
-from drawing.agent_contract import DRAWING_TOOLS_CONTRACT_VERSION
+from drawing.agent_contract import DRAWING_TOOLS_CONTRACT_VERSION, SFT_MAX_TURNS
 from drawing.mini_agent import CONTRACT_VERSION as MINI_SWE_CONTRACT_VERSION
 from training.data import ROOT, digest
-from training.sft import batches
+from training.sft import INKLING_FREE_MODEL, INKLING_MODEL, batches
 from training.run_store import atomic_json, atomic_text, contents, recover_jsonl_tail, run_lock
 
 ALGORITHM = "tinker-cookbook-rlhf-v8"
+INKLING_CONTEXT_WINDOW = 65536
+INKLING_MAX_TURN_TOKENS = 8192
 
 
 def group_size_for_stage(reward_mode: str) -> int:
@@ -106,6 +108,7 @@ def load_run(args):
     initial = json.loads(args.init_checkpoint.read_text())
     source = initial.get("config", {})
     checkpoint_model = source.get("model")
+    inkling = checkpoint_model == INKLING_FREE_MODEL
     if isinstance(checkpoint_model, str) and ":peft:" in checkpoint_model:
         checkpoint_model = checkpoint_model.split(":peft:", 1)[0]
     source_stage = source.get("algorithm")
@@ -113,15 +116,19 @@ def load_run(args):
             or (args.reward_mode == "rlvr" and source_stage is not None)
             or (source_stage == RLVR_ALGORITHM and source.get("harness") != args.harness)
             or not isinstance(checkpoint_model, str)
-            or not checkpoint_model.startswith("Qwen/")
+            or not (checkpoint_model.startswith("Qwen/") or inkling)
             or not isinstance(source.get("renderer"), str)
             or type(source.get("lora_rank")) is not int
             or source["lora_rank"] < 1
-            or source.get("image_size", IMAGE_SIZE) != IMAGE_SIZE
+            or source.get("image_size", IMAGE_SIZE) != ("native" if inkling else IMAGE_SIZE)
             or source.get("api_doc_sha256") != digest(api_documentation().encode())
             or any(not isinstance(initial.get(key), str) or not initial[key].startswith("tinker://")
                    for key in ("state_path", "sampler_path"))):
         raise ValueError("Initial checkpoint must contain compatible SFT or RLVR weights and sampler paths")
+    if inkling and (source_stage is not None or args.reward_mode != "rlhf"
+                    or args.harness != "mini-swe" or source.get("tool_contract") != "mini-swe"
+                    or source["renderer"] != "tml_v0" or source.get("thinking_effort") != 0.0):
+        raise ValueError("Inkling GRPO requires a native-image, effort-0 mini-SWE SFT checkpoint and RLHF")
     if source_stage == RLVR_ALGORITHM:
         reference_model = source.get("reference_model")
         reference_sampler_path = source.get("reference_sampler_path")
@@ -142,16 +149,20 @@ def load_run(args):
     if recorded_contract is not None and recorded_contract != args.harness:
         raise ValueError(
             f"SFT checkpoint uses {recorded_contract}, not {args.harness}; select the matching --harness")
+    if inkling:
+        args.max_length = min(args.max_length, INKLING_CONTEXT_WINDOW)
+        args.max_tokens = min(args.max_tokens or INKLING_MAX_TURN_TOKENS,
+                              INKLING_MAX_TURN_TOKENS, args.max_length)
     config = {
         "algorithm": RLVR_ALGORITHM if args.reward_mode == "rlvr" else ALGORITHM,
         "reward_mode": args.reward_mode, "model": checkpoint_model,
-        "hosted_model": f"{checkpoint_model}:peft:{MODEL_CONTEXT_WINDOW}",
+        "hosted_model": INKLING_FREE_MODEL if inkling else f"{checkpoint_model}:peft:{MODEL_CONTEXT_WINDOW}",
         "harness": args.harness, "checkpoint_tool_contract": recorded_contract,
         "trajectory_contract_version": (
             MINI_SWE_CONTRACT_VERSION if args.harness == "mini-swe"
             else DRAWING_TOOLS_CONTRACT_VERSION),
         "tokenizer_revision": source.get("tokenizer_revision"),
-        "renderer": source["renderer"], "image_size": IMAGE_SIZE,
+        "renderer": source["renderer"], "image_size": source.get("image_size", IMAGE_SIZE),
         "lora_rank": source["lora_rank"],
         "dataset_sha256": digest(args.dataset.read_bytes()),
         "rl_stage_split_version": stage_split_version,
@@ -179,6 +190,8 @@ def load_run(args):
         "reward_version": RLVR_REWARD_VERSION if args.reward_mode == "rlvr" else REWARD_VERSION,
         "loss": "Cookbook PPO; optional reference-KL reward penalty",
     }
+    if inkling:
+        config.update(thinking_effort=0.0, max_turns=SFT_MAX_TURNS)
     if args.reward_mode == "rlhf":
         normalized_reward(0.0, config["hpsv3_lower"], config["hpsv3_upper"], config["hpsv3_minimum"])
     total = math.ceil(len(specs) / args.batch_size) * args.epochs
@@ -220,8 +233,13 @@ def load_continuation(args):
     if set(old_hashes) != set(current_hashes) or any(
             old_hashes[p] != h for p, h in current_hashes.items()):
         raise ValueError("Continuation source runtime or training dependencies changed")
-    if (not previous["model"].startswith("Qwen/")
-            or previous["image_size"] != IMAGE_SIZE
+    model = previous["model"]
+    compatible_model = (
+        (model.startswith("Qwen/") and previous["image_size"] == IMAGE_SIZE)
+        or (model == INKLING_MODEL and previous.get("hosted_model") == INKLING_FREE_MODEL
+            and previous["image_size"] == "native")
+    )
+    if (not compatible_model
             or digest(args.dataset.read_bytes()) != previous["dataset_sha256"]):
         raise ValueError("Continuation model or dataset changed")
     all_specs, stage_split_version = stage_specs(
@@ -368,7 +386,9 @@ def make_cookbook_config(args, specs, plan, total):
     # KL scoring appends the last target to the training input, then the SDK's
     # compute_logprobs samples one extra token. Keep that token inside the hosted
     # window, including when a rollout exhausts its entire generation budget.
-    trajectory_length = min(args.max_length, MODEL_CONTEXT_WINDOW - bool(args.kl_coef))
+    inkling = plan["model"] == INKLING_MODEL
+    context_window = INKLING_CONTEXT_WINDOW if inkling else MODEL_CONTEXT_WINDOW
+    trajectory_length = min(args.max_length, context_window - bool(args.kl_coef))
     return cookbook.Config(
         log_path=str(args.output_dir.resolve()),
         model_name=plan["model"],
@@ -404,6 +424,8 @@ def make_cookbook_config(args, specs, plan, total):
             base_model=plan["reference_model"], load_checkpoint_path=plan["reference_sampler_path"])
             if args.kl_coef else None),
         remove_constant_reward_groups=True,
+        # Keep each trajectory paired with its originating Docker session.
+        rollout_error_tolerance=False,
         eval_every=0,
         save_every=args.save_every,
         max_steps=total,

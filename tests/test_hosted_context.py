@@ -34,6 +34,25 @@ class HostedContextTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(raw.save_weights_for_sampler_async.await_args.kwargs['ttl_seconds'], 86400)
         service.create_sampling_client_async.assert_awaited_once_with(model_path='new-sampler', base_model=HOSTED)
 
+    async def test_awaitable_checkpoint_restore_and_snapshot_keep_hosted_variant(self):
+        hosted = 'thinkingmachines/Inkling-2-Mini:peft:65536:free'
+        training = SimpleNamespace(
+            get_info=Mock(return_value=SimpleNamespace(model_data=SimpleNamespace(model_name=hosted))),
+            save_weights_and_get_sampling_client=AsyncMock(return_value='sampler'),
+            save_weights_for_sampler=Mock(),
+        )
+        raw = Mock()
+        raw.create_training_client_from_state = AsyncMock(return_value=training)
+        raw.__enter__ = Mock(return_value=raw)
+        raw.__exit__ = Mock(return_value=False)
+        with ServiceClient(raw, hosted) as service:
+            client = await service.create_training_client_from_state('sft')
+            self.assertEqual(await client.save_weights_and_get_sampling_client(), 'sampler')
+        raw.create_training_client_from_state.assert_awaited_once_with('sft', base_model=hosted)
+        training.save_weights_and_get_sampling_client.assert_awaited_once_with(kind='snapshot')
+        training.save_weights_for_sampler.assert_not_called()
+        raw.__exit__.assert_called_once_with(None, None, None)
+
     def test_proxy_scope_does_not_modify_sdk(self):
         sdk = SimpleNamespace(ServiceClient=Mock(return_value=object()), types='types')
         cookbook = SimpleNamespace(tinker=sdk)

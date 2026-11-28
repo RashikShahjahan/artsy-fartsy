@@ -14,6 +14,7 @@ from typing import Any, TypedDict
 TINKER_MODEL_URL = "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1"
 OPENROUTER_MODEL_URL = "https://openrouter.ai/api/v1"
 DEFAULT_DATA_MODEL = "thinkingmachines/Inkling:peft:262144"
+_TINKER_INKLING_2_MINI_FREE = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 _OWNED_CLIENTS = weakref.WeakValueDictionary()
 
 
@@ -91,7 +92,11 @@ class ChatClient:
                        tools: list[dict] | None = None) -> Completion:
         payload = self._request_body(messages, max_tokens, temperature)
         if tools is not None:
-            payload.update(tools=tools, tool_choice="required", parallel_tool_calls=False)
+            payload["tools"] = tools
+            uses_provider_defaults = (self.baseUrl == TINKER_MODEL_URL
+                                      and self.model == _TINKER_INKLING_2_MINI_FREE)
+            if not uses_provider_defaults:
+                payload.update(tool_choice="required", parallel_tool_calls=False)
         if self.http_client is None:
             self.http_client = httpx.AsyncClient(
                 timeout=self.timeout_ms / 1000, follow_redirects=False,

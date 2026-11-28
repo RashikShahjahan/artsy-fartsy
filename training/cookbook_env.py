@@ -29,7 +29,7 @@ from drawing.agent_contract import (DRAWING_TOOLS, DRAWING_TOOLS_CONTRACT_VERSIO
 from training.hpsv3 import REWARD_VERSION
 from training.rlvr_reward import RLVR_REWARD_VERSION, verified_reward
 from training.data import ROOT
-from training.sft import RENDERER, create_encoder
+from training.sft import INKLING_MODEL, RENDERER, create_encoder
 
 IMAGE = "artsy-rl-runtime"
 MAX_PNG = 8 * 1024 * 1024
@@ -482,6 +482,10 @@ class ArtsyGroupBuilder:
         from tinker_cookbook.rl.rollout_limits import RolloutLimits
         from tinker_cookbook.tool_use.agent_tool_message_env import AgentToolMessageEnv
 
+        class InklingMessageEnvAdapter(EnvFromMessageEnv):
+            async def _render_in_thread(self, messages, **kwargs):
+                return await super()._render_in_thread(messages, **{**kwargs, "effort": 0.0})
+
         class DrawingMessageEnv(AgentToolMessageEnv):
             def _countdown(self):
                 turn = self._turn_count + 1
@@ -543,7 +547,8 @@ class ArtsyGroupBuilder:
         try:
             return self._make_environments(
                 MiniMessageEnv if self.harness == "mini-swe" else DrawingMessageEnv,
-                EnvFromMessageEnv, RolloutLimits)
+                InklingMessageEnvAdapter if self.model == INKLING_MODEL else EnvFromMessageEnv,
+                RolloutLimits)
         except BaseException:
             await self.cleanup()
             raise

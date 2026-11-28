@@ -42,6 +42,32 @@ class TinkerHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['tool_calls'], [call])
         self.assertEqual(result['reasoning'], 'Plan the drawing')
 
+    async def test_free_tinker_inkling_uses_provider_tool_defaults(self):
+        from drawing.agent_contract import DRAWING_TOOLS
+
+        free_model = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
+        for base_url, model, uses_provider_defaults in (
+            (TINKER_MODEL_URL, free_model, True),
+            (TINKER_MODEL_URL, DEFAULT_DATA_MODEL, False),
+            ("http://localhost/v1", free_model, False),
+        ):
+            with self.subTest(base_url=base_url, model=model):
+                response = httpx.Response(200, json={"choices": [{
+                    "message": {"content": "I will draw a circle"}, "finish_reason": "stop"}]})
+                client = chat_client({"model": model, "baseUrl": base_url, "apiKey": "test"})
+                async with endpoint(client, response) as requests:
+                    result = await client.complete([{"role": "user", "content": "Draw a circle"}],
+                                                   tools=DRAWING_TOOLS)
+                body = json.loads(requests[0].content)
+                self.assertEqual(body["tools"], DRAWING_TOOLS)
+                if uses_provider_defaults:
+                    self.assertNotIn("tool_choice", body)
+                    self.assertNotIn("parallel_tool_calls", body)
+                    self.assertEqual(result["text"], "I will draw a circle")
+                else:
+                    self.assertEqual(body["tool_choice"], "required")
+                    self.assertIs(body["parallel_tool_calls"], False)
+
     async def test_malformed_tool_call_envelope_rejected(self):
         response = httpx.Response(200, json={'choices': [{'message': {
             'content': None, 'tool_calls': [{'id': 'bad', 'function': {'arguments': None}}]}}]})
