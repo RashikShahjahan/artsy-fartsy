@@ -1,8 +1,7 @@
 # Experimental p5.js runtime
 
-This branch starts a separate creative-coding runtime. The main Artsy training,
-submission and evaluation contracts still use ArtCanvas/Python; this prototype
-does not change them or make the existing agent emit JavaScript.
+The p5.js runtime supports standalone rendering and the OpenCode generative
+art evaluation. The main Artsy training pipeline uses ArtCanvas/Python.
 
 Build from the repository root (requires Docker and network access for the build):
 
@@ -36,7 +35,6 @@ bounds synchronous JavaScript loops.
 
 - Make agent prompts and source snapshots language-aware, including JavaScript
   multi-tab sketches and runtime-specific provenance.
-- Use the same isolated renderer for preview and independent final submission.
 - Add JavaScript-aware source review and rerun all execution/reward tests before
   training; do not reuse Python trajectory/checkpoint contracts silently.
 - Import OpenProcessing sketches only after checking engine, individual license,
@@ -45,7 +43,7 @@ bounds synchronous JavaScript loops.
 
 ## Evaluation
 
-The separate [generative art benchmark](../../evaluation/generative-art-v1/README.md)
-contains original open-ended prompts, not copied OpenProcessing sketches.
-It can already evaluate the existing Cairo agent; the p5 agent needs integration
-before the same CLI can evaluate JavaScript.
+The 60-prompt suite supports an Inspect SWE OpenCode run with seeded p5.js
+previews and independent final rendering. The same briefs and seeds are
+available for the Cairo baseline. See the
+[generative art benchmark](../../evaluation/generative-art-v1/README.md).

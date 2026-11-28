@@ -207,6 +207,9 @@ For another supported base model, keep the bridge running and select it explicit
 
 ## Evaluate models
 
+Run the 60-prompt p5.js suite with Inspect SWE and OpenCode using the
+[generative art evaluation instructions](evaluation/generative-art-v1/README.md#p5js-with-opencode).
+
 For the current PartiPrompts experiments, select the held-out dataset explicitly:
 
 ```sh

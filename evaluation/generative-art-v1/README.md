@@ -14,8 +14,28 @@ Use the existing Artsy evaluation CLI for a Cairo baseline:
 make eval ARGS="--dataset evaluation/generative-art-v1/prompts.jsonl --execution-only --output eval-results/generative-art-v1-cairo"
 ```
 
-Use the same prompts and seeds for a p5.js baseline once the JavaScript agent
-is wired in. Keep this file frozen, out of SFT/RL prompt pools, and screen
+## p5.js with OpenCode
+
+From the repository root, start Docker and set the credentials for your chosen
+Inspect model provider. For example, with `OPENAI_API_KEY` set:
+
+```sh
+uv run inspect eval evaluation/p5js.py@p5js --model openai/gpt-4.1 --max-samples 2
+```
+
+Add `--limit 1` for a smoke run. Inspect builds the sandbox images on first
+use. Each sample gives OpenCode the original brief and a seeded preview
+command. The scorer takes the final `sketch.js` and renders it in a separate
+offline container using p5.js 1.11.3. A successful 1920×1200 PNG earns
+`render_valid = 1`. The mean is the fraction of sketches that render.
+
+Open the run with `uv run inspect view`. Each scored sample includes its
+family and seed, the submitted source when available, and the image for a
+successful render. Use those images for the blind artistic review below.
+
+## Dataset and review
+
+Keep this file frozen, out of SFT/RL prompt pools, and screen
 future training prompt pools for semantic overlap. Prompts are authored
 independently of OpenProcessing; no corpus-level near-duplicate check has
 been performed. Family labels are analysis metadata, not implementation

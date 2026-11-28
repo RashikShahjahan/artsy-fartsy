@@ -1,0 +1,26 @@
+x-p5js: &p5js
+  init: true
+  entrypoint: ["tail", "-f", "/dev/null"]
+  network_mode: none
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  pids_limit: 256
+  mem_limit: 2g
+  shm_size: 256m
+  cpus: 2
+
+services:
+  default:
+    <<: *p5js
+    image: artsy-p5js-opencode:1.14.42
+    build:
+      context: ..
+      dockerfile: runtime/p5js/Dockerfile
+      target: agent
+  renderer:
+    <<: *p5js
+    image: artsy-p5js-renderer:1.11.3
+    build:
+      context: ..
+      dockerfile: runtime/p5js/Dockerfile
+      target: renderer
