@@ -304,6 +304,14 @@ This selects the base model and available completed adapters. Repeat
 
 ## Generate and review training data
 
+For deterministic geometric-art prompts without a prompt-writing model, see
+[Procedural geometric prompts](docs/geometric-prompts.md). For example, generate
+canonical prompt specs with `make geometric-prompts ARGS="--count 1000 --seed 42 --output datasets/geometric-art"`;
+feed `train.jsonl` to teacher trajectory generation, then use the held-out
+`validation.jsonl` and `test.jsonl` files for evaluation. Select families with
+`--families radial tiling concentric recursive curves mirrored` and difficulty
+levels with `--levels 1 2 3 4 5`.
+
 The prompt-writing LLM authors requests across scene families, drawing skills,
 styles, voices, lengths, and difficulty levels. Labels guide authoring and human
 review; they are not automatic acceptance checks. The default 50-prompt mix is

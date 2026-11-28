@@ -2,7 +2,7 @@ PYTHON ?= .venv/bin/python
 EVAL_PYTHON ?= $(if $(wildcard .eval-venv/bin/python),.eval-venv/bin/python,$(PYTHON))
 ARGS ?=
 
-.PHONY: client client-build client-check client-tts-setup ui tts-setup serve render draw eval eval-base agent-image dataset rlvr rlhf grpo test test-ui test-eval test-js requirements-sync requirements-check syntax check test-all
+.PHONY: client client-build client-check client-tts-setup ui tts-setup serve render draw eval eval-base agent-image dataset geometric-prompts rlvr rlhf grpo test test-ui test-eval test-js requirements-sync requirements-check syntax check test-all
 client:
 	npm --prefix client run dev -- $(ARGS)
 
@@ -45,6 +45,9 @@ agent-image:
 
 dataset:
 	$(PYTHON) -m drawing.generate_dataset $(ARGS)
+
+geometric-prompts:
+	$(PYTHON) -m drawing.generate_geometric_prompts $(ARGS)
 
 rlvr:
 	$(PYTHON) -m training.rlvr $(ARGS)
