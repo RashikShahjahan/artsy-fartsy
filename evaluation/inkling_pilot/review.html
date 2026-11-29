@@ -1,0 +1,86 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Geometric print selection</title>
+<style>
+*{box-sizing:border-box}body{background:#f4f1e9;color:#25271e;font:16px "DM Sans",system-ui,sans-serif;margin:0}
+main{max-width:1120px;margin:auto;padding:22px clamp(14px,4vw,48px) 40px}
+header,nav,footer,.choices{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-bottom:1px solid #a6a899;padding-bottom:12px}h1,h2{font:normal clamp(24px,3.2vw,41px)/1.14 Georgia,serif;margin:22px 0 10px}
+p{margin:8px 0 18px}#grid{display:grid;grid-template-columns:1fr 1fr;gap:18px}article{background:#fffefa;border:1px solid #cbc9bf;padding:8px}
+.art{display:block;width:100%;border:0;padding:0;background:#eee;cursor:zoom-in}.art img{width:100%;display:block;aspect-ratio:1;object-fit:contain}
+.choices{justify-content:flex-start;margin-top:7px}.letter{margin:0 auto 0 4px;font:italic 20px Georgia}
+button,select{font:inherit;color:inherit;background:#fffefa;border:1px solid #b1b2a7;padding:7px 11px;border-radius:3px;cursor:pointer}
+button:disabled{opacity:.45;cursor:default}button[aria-pressed=true],.primary{background:#314531;color:white;border-color:#314531}
+footer{margin-top:18px}dialog{padding:8px;max-width:96vw;max-height:98vh;border:0;background:#fffefa}dialog img{display:block;max-height:83vh;max-width:88vw}dialog button{float:right;margin-top:5px}
+#status{min-height:1.4em}table{border-collapse:collapse;width:100%}td{padding:7px;border-bottom:1px solid #ccc}
+@media(max-width:600px){main{padding:12px}#grid{gap:7px}.choices{gap:3px}.choices button{padding:5px;font-size:13px}.letter{font-size:15px}.choices{flex-wrap:wrap}}
+</style><main><header><strong>Geometric print selection</strong><span id="progress"></span></header>
+<section id="review"><nav><h1 id="brief"></h1><select id="jump" aria-label="Jump to brief"></select></nav>
+<p>Keep any prints you like. Choose a favorite if one stands out, or save with no picks. Click a print to enlarge it.</p>
+<div id="grid"></div><footer><button id="previous">Previous</button><button id="save" class="primary">Save &amp; continue</button></footer>
+<button id="finish" hidden>Lock picks &amp; reveal agreement</button></section><div id="report"></div><p id="status" role="status"></p></main>
+<dialog id="zoom"><img alt="Enlarged print"><button>Close</button></dialog>
+<script>
+const el=id=>document.getElementById(id);
+let state,row,keep,favorite,busy=false,dirty=false;
+async function api(route,body){
+ const options=body===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+ const res=await fetch(route,options),data=await res.json();
+ if(!res.ok)throw Error(data.error||'Request failed. Please retry.');
+ return data;
+}
+function button(text,action){const b=document.createElement('button');b.textContent=text;b.onclick=action;return b}
+function openImage(id){el('zoom').querySelector('img').src='image/'+id;el('zoom').showModal()}
+el('zoom').querySelector('button').onclick=()=>el('zoom').close();
+function controls(){for(const [i,a] of [...el('grid').children].entries()){
+ const id=row.images[i],bs=a.querySelectorAll('.choices button');
+ bs[0].setAttribute('aria-pressed',keep.has(id));bs[1].setAttribute('aria-pressed',favorite===id);
+}el('save').textContent=keep.size?'Save & continue':'Save with no picks';el('finish').hidden=dirty||Object.keys(state.votes).length!==state.total;}
+function draw(id){
+ row=state.rows.find(r=>r.id===id)||state.rows[0];if(!row)return;
+ dirty=false;const vote=state.votes[row.id];keep=new Set(vote?.keep||[]);favorite=vote?.favorite||null;
+ el('jump').replaceChildren(...state.rows.map((r,i)=>new Option((i+1)+' / '+state.total+(state.votes[r.id]?' · saved':''),r.id)));
+ el('jump').value=row.id;el('brief').textContent=row.brief;el('previous').disabled=state.rows.indexOf(row)===0;
+ el('grid').replaceChildren(...row.images.map((id,i)=>{
+  const a=document.createElement('article'),label='ABCD'[i],art=button('',()=>openImage(id));
+  art.className='art';art.setAttribute('aria-label','Enlarge print '+label);
+  const img=document.createElement('img');img.alt='Print '+label;img.src='image/'+id;art.append(img);
+  const bar=document.createElement('div');bar.className='choices';const letter=document.createElement('span');letter.className='letter';letter.textContent=label;
+  bar.append(letter,button('Keep',()=>{dirty=true;if(keep.has(id)){keep.delete(id);if(favorite===id)favorite=null}else keep.add(id);controls()}),
+    button('Favorite',()=>{dirty=true;favorite=favorite===id?null:id;if(favorite)keep.add(id);controls()}));
+  a.append(art,bar);return a;
+ }));controls();
+}
+function go(id){if(!dirty||confirm('Discard unsaved changes on this brief?'))draw(id);else el('jump').value=row.id}
+el('jump').onchange=e=>go(e.target.value);
+el('previous').onclick=()=>go(state.rows[state.rows.indexOf(row)-1].id);
+let polling;
+async function refresh(id){
+ clearTimeout(polling);
+ state=await api('state');el('progress').textContent=Object.keys(state.votes).length+' / '+state.total+' reviewed';
+ if(state.collection)el('finish').textContent='Lock picks for judge training';
+ if(state.locked){
+  el('review').hidden=true;
+  if(state.collection){el('status').textContent='Your picks are locked and ready for judge training.';return}
+  if(!state.report){el('status').textContent='Picks locked. Waiting for judge results.';setTimeout(()=>refresh(),10000);return}
+  el('report').replaceChildren();
+  for(const [split,stats] of Object.entries(state.report)){
+   const h=document.createElement('h2');h.textContent=split==='heldout'?'Held-out agreement · 40 briefs':'Calibration agreement · 20 briefs';
+   const t=document.createElement('table');for(const [metric,value] of Object.entries(stats)){
+    const r=t.insertRow();r.insertCell().textContent=metric;r.insertCell().textContent=value;
+   }el('report').append(h,t);
+  }el('status').textContent='Picks locked. Judge: base Inkling2-mini.';return;
+ }
+ const next=state.rows.find(r=>!state.votes[r.id]);
+ draw(id||next?.id||row?.id||state.rows[0]?.id);
+ if(!next && state.rows.length<state.total){
+   el('status').textContent='All available briefs reviewed. More renders are on the way.';
+   polling=setTimeout(()=>{if(!dirty)refresh().catch(e=>el('status').textContent=e.message)},15000);
+ }
+}
+el('save').onclick=async()=>{if(busy)return;busy=true;el('save').disabled=true;
+ try{await api('vote',{id:row.id,keep:[...keep],favorite});dirty=false;el('status').textContent='Picks saved.';await refresh();window.scrollTo(0,0)}
+ catch(e){el('status').textContent=e.message}finally{busy=false;el('save').disabled=false}};
+el('finish').onclick=async()=>{if(!confirm(state.collection?'Lock your picks and release the labels for judge training?':'Lock all picks and reveal judge agreement?'))return;
+ try{await api('finish',{});await refresh()}catch(e){el('status').textContent=e.message}};
+refresh().catch(e=>el('status').textContent=e.message);
+</script></html>
