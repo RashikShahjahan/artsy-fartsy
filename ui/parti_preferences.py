@@ -6,6 +6,7 @@ from contextlib import closing
 from dataclasses import dataclass
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from itertools import combinations
 import json
 from pathlib import Path
 import sqlite3
@@ -97,9 +98,41 @@ def read_pairs(source):
     return pairs
 
 
+def read_tied_pairs(dataset):
+    manifest = json.loads((dataset / "manifest.json").read_text())
+    excluded = set(manifest["shared_image_hashes_excluded_from_train_pairs"])
+    pairs = {}
+    for split in ("train", "development"):
+        reviews = dataset / f"{split}.reviews.jsonl"
+        for line in reviews.read_text().splitlines():
+            review = json.loads(line)
+            tiers = defaultdict(dict)
+            for candidate in review["candidates"]:
+                image = (dataset / candidate["image"]).resolve()
+                if not image.is_relative_to(dataset / "images") or not image.is_file():
+                    raise ValueError(f"Invalid render for {review['brief_id']}")
+                if split == "train" and image.stem in excluded:
+                    continue
+                tiers[candidate["tier"]].setdefault(image, candidate)
+            for tier, unique in tiers.items():
+                for first, second in combinations(sorted(unique), 2):
+                    identity = [split, review["brief_id"], tier, first.stem, second.stem]
+                    key = hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+                    order = (first, second) if int(key[0], 16) % 2 else (second, first)
+                    artworks = {
+                        side: {**unique[path], "image": str(path.relative_to(ROOT))}
+                        for side, path in zip(("a", "b"), order)
+                    }
+                    spec = {"brief_id": review["brief_id"], "prompt": review["prompt"],
+                            "split": split, "tier": tier}
+                    pairs[key] = Pair(spec, artworks, key)
+    return pairs
+
+
 class ReviewServer(ThreadingHTTPServer):
-    def __init__(self, port, pairs, output):
+    def __init__(self, port, pairs, output, title=None):
         self.pairs = pairs
+        self.title = title
         self.database = output / "decisions.sqlite3"
         super().__init__(("127.0.0.1", port), ReviewHandler)
         try:
@@ -164,11 +197,14 @@ class ReviewHandler(BaseHTTPRequestHandler):
             return
         if path == "/api/pairs":
             decisions = self.server.decisions()
-            self.respond_json({"pairs": [
+            packet = {"pairs": [
                 {"id": prompt_id, "prompt": pair.spec["prompt"],
                  "decision": decisions.get(pair.decision_key)}
                 for prompt_id, pair in self.server.pairs.items()
-            ]})
+            ]}
+            if self.server.title:
+                packet["title"] = self.server.title
+            self.respond_json(packet)
             return
         if path == "/preferences.jsonl":
             decisions = self.server.decisions()
@@ -230,11 +266,20 @@ class ReviewHandler(BaseHTTPRequestHandler):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=4174)
-    parser.add_argument("--output", type=Path, default=OUTPUT, help="Directory for saved decisions")
+    parser.add_argument("--ordered-dataset", type=Path, help="Review ties in an ordered print dataset")
+    parser.add_argument("--output", type=Path, help="Directory for saved decisions")
     args = parser.parse_args()
-    pairs = read_pairs(SOURCE)
-    with ReviewServer(args.port, pairs, args.output) as server:
-        print(f"Review {len(pairs)} Parti pairs at http://127.0.0.1:{server.server_port}/", flush=True)
+    if args.ordered_dataset:
+        dataset = args.ordered_dataset.resolve()
+        pairs = read_tied_pairs(dataset)
+        output = args.output or dataset / "tie-review"
+        title = "Geometric print tie-breaks"
+    else:
+        pairs = read_pairs(SOURCE)
+        output = args.output or OUTPUT
+        title = None
+    with ReviewServer(args.port, pairs, output, title) as server:
+        print(f"Review {len(pairs)} pairs at http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

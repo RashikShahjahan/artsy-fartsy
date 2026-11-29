@@ -144,6 +144,10 @@ async function loadPairs() {
   try {
     const response = await fetch("/api/pairs");
     const data = await readResponse(response, "Could not load the review pairs.");
+    if (data.title) {
+      document.title = data.title;
+      document.querySelector("h1").textContent = data.title;
+    }
     pairs = data.pairs;
     if (pairs.length) {
       showPair(Math.max(0, findNextUnreviewed()));
