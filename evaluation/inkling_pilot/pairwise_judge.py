@@ -1,6 +1,5 @@
 """Train a Bradley–Terry Inkling judge and compare three scorers on the same four-print reviews."""
 import argparse
-from collections import defaultdict
 import fcntl
 from hashlib import sha256
 import json
@@ -215,14 +214,15 @@ def run(dataset, previous, out):
         loss = fit_batch(client,encoder,batches[start:start+BRIEFS_PER_STEP])
         step += 1
         print(json.dumps(dict(step=step, loss=loss, seconds=round(time.monotonic()-begin,1))), flush=True)
-        if step % 5 == 0 or start+BRIEFS_PER_STEP >= len(batches):
+        if step == 5:
             state = client.save_state(f"pairwise-{step}", overwrite=True).result().path
             save(checkpoint, dict(step=step,state_path=state))
-    if not (out/"sampler.json").exists():
-        save(out/"sampler.json",dict(path=client.save_weights_for_sampler("pairwise-final").result().path))
     scores = score(client, encoder, dev, out/"pairwise.json")
     report = compare(dev, dict(base=base_scores, keep_pass=cached, pairwise=scores))
     save(out/"comparison.json", report)
+    if not (out/"sampler.json").exists():
+        sampler = client.save_weights_for_sampler("pairwise-final").result().path
+        save(out/"sampler.json", dict(step=step, path=sampler))
     print(json.dumps(report["models"]), flush=True)
 
 
