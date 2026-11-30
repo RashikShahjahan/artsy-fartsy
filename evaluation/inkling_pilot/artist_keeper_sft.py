@@ -60,7 +60,7 @@ def keeper_examples(root, name, expected_splits, expected_keepers):
                 raise ValueError(f"Unexpected generating model or empty source for {directory}")
             image = directory / "render.png"
             with Image.open(image) as im:
-                if im.format != "PNG" or im.size != (768, 768):
+                if im.format != "PNG" or not all(v > 0 for v in im.size):
                     raise ValueError(f"Unexpected render for {directory}")
                 im.verify()
             examples.append({

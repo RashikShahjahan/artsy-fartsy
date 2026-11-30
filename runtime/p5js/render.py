@@ -64,8 +64,8 @@ def render(source: str, seed: int, frames: int, expected: tuple[int, int] | None
             if canvases.count() != 1:
                 raise ValueError("Expected exactly one visible drawing canvas")
             data = canvases.first.evaluate("""c => {
-                if (!c.width || !c.height || c.width > 4096 || c.height > 4096)
-                    throw Error('Unsupported canvas dimensions');
+                if (!c.width || !c.height)
+                    throw Error('Empty canvas');
                 return c.toDataURL('image/png');
             }""")
             prefix = "data:image/png;base64,"
@@ -75,7 +75,7 @@ def render(source: str, seed: int, frames: int, expected: tuple[int, int] | None
             if len(png) > MAX_PNG:
                 raise ValueError("Oversized PNG")
             with Image.open(BytesIO(png)) as image:
-                if image.format != "PNG" or not all(1 <= v <= 4096 for v in image.size):
+                if image.format != "PNG" or not all(v > 0 for v in image.size):
                     raise ValueError("Invalid PNG")
                 if expected is not None and image.size != expected:
                     raise ValueError(f"Expected {expected[0]}x{expected[1]} PNG")

@@ -41,7 +41,7 @@ def export(root, prompts, destination):
                     raise ValueError(f"Wrong base model: {cid}")
                 img = d / "render.png"
                 with Image.open(img) as im:
-                    if im.format != "PNG" or im.size != (768, 768):
+                    if im.format != "PNG" or not all(v > 0 for v in im.size):
                         raise ValueError(f"Unexpected render: {cid}")
                     im.load()
                 jsname = f"sketches/{cid}.js"

@@ -42,22 +42,28 @@ class Source:
     digest: str
 
 
-def parse_source(raw):
+def parse_source(raw, image_briefs=False):
     try:
         row = json.loads(raw)
         if not isinstance(row, dict):
             return None, "invalid_row"
         if row.get("mode") != "p5js":
             return None, "wrong_mode"
+        if image_briefs:
+            image_brief = row.get("image_brief")
+            if not isinstance(image_brief, str) or not image_brief.strip():
+                return None, "missing_image_brief"
+            brief = [image_brief.strip()]
+        else:
+            brief = [
+                value.strip() for key in ("title", "description", "instructions")
+                if isinstance(value := row.get(key), str) and value.strip()
+            ]
         tabs = row.get("code")
         if not isinstance(tabs, list) or any(not isinstance(tab, str) for tab in tabs):
             return None, "invalid_code"
         if not any(tab.strip() for tab in tabs):
             return None, "empty_code"
-        brief = [
-            value.strip() for key in ("title", "description", "instructions")
-            if isinstance(value := row.get(key), str) and value.strip()
-        ]
         messages = [
             {"role": "user", "content": "\n\n".join([*brief, CONTRACT])},
             {"role": "assistant", "content": TAB_BOUNDARY.join(tabs)},
@@ -83,7 +89,7 @@ def render_example(renderer, messages):
     return datum, length, int(sum(datum.loss_fn_inputs["weights"].data))
 
 
-def scan(dataset, renderer, expected_sha256):
+def scan(dataset, renderer, expected_sha256, image_briefs=False):
     digest = sha256()
     counts = Counter()
     licenses = Counter()
@@ -94,7 +100,9 @@ def scan(dataset, renderer, expected_sha256):
             line += 1
             offset = file.tell() - len(raw)
             digest.update(raw)
-            parsed, reason = parse_source(raw)
+            parsed, reason = parse_source(raw, image_briefs)
+            if reason == "missing_image_brief":
+                raise ValueError(f"{dataset}:{line}: --image-briefs requires a nonempty image_brief")
             if reason is None:
                 row, messages = parsed
                 _, length, supervised = render_example(renderer, messages)
@@ -138,7 +146,7 @@ def batch_plan(examples):
     return batches
 
 
-def batch_data(file, renderer, sources, tinker):
+def batch_data(file, renderer, sources, tinker, image_briefs=False):
     token_count = sum(source.supervised_tokens for source in sources)
     batch = []
     for source in sources:
@@ -146,7 +154,9 @@ def batch_data(file, renderer, sources, tinker):
         raw = file.readline()
         if sha256(raw).hexdigest() != source.digest:
             raise ValueError(f"Dataset changed after preflight at line {source.line}")
-        parsed, _ = parse_source(raw)
+        parsed, reason = parse_source(raw, image_briefs)
+        if reason is not None:
+            raise ValueError(f"Could not reconstruct training data at line {source.line}: {reason}")
         _, messages = parsed
         datum, length, supervised = render_example(renderer, messages)
         if length != source.length or supervised != source.supervised_tokens:
@@ -207,7 +217,7 @@ def train(args, renderer, batches, manifest):
         if start_step:
             client = service.create_training_client_from_state_with_optimizer(checkpoint["state_path"])
         else:
-            client = service.create_lora_training_client(base_model=BASE, rank=RANK, seed=SEED)
+            client = service.create_lora_training_client(base_model=BASE, rank=args.rank, seed=SEED)
         if isinstance(client, tinker.APIFuture):
             client = client.result()
         print(json.dumps({"training_client_ready": True, "start_step": start_step}), flush=True)
@@ -215,7 +225,7 @@ def train(args, renderer, batches, manifest):
         adam = tinker.AdamParams(learning_rate=LEARNING_RATE)
         with args.dataset.open("rb") as dataset, metrics_path.open("a") as metrics:
             for step, sources in enumerate(batches[start_step:], start_step + 1):
-                batch, token_count = batch_data(dataset, renderer, sources, tinker)
+                batch, token_count = batch_data(dataset, renderer, sources, tinker, args.image_briefs)
                 result = client.forward_backward(batch, "cross_entropy").result()
                 client.optim_step(adam).result()
                 row = {
@@ -249,18 +259,22 @@ def main():
     parser.add_argument("--dataset", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path, required=True)
     parser.add_argument("--expected-sha256", help="Require this SHA-256 for the input JSONL")
+    parser.add_argument("--rank", type=int, default=RANK, help="LoRA rank")
+    parser.add_argument("--image-briefs", action="store_true", help="Use only image_brief as the sketch brief")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check-only", action="store_true", help="Validate data and native token counts")
     mode.add_argument("--resume", action="store_true", help="Continue from the committed optimizer state")
     args = parser.parse_args()
+    if args.rank < 1:
+        parser.error("--rank must be positive")
 
     load_dotenv(".env")
     renderer = renderers.get_renderer(RENDERER, get_tokenizer(TOKENIZER))
-    examples, source = scan(args.dataset, renderer, args.expected_sha256)
+    examples, source = scan(args.dataset, renderer, args.expected_sha256, args.image_briefs)
     batches = batch_plan(examples)
     manifest = {
         "dataset": source, "model": BASE, "tokenizer": TOKENIZER, "renderer": RENDERER,
-        "effort": EFFORT, "rank": RANK, "epochs": 1, "seed": SEED,
+        "effort": EFFORT, "rank": args.rank, "epochs": 1, "seed": SEED,
         "max_batch_examples": BATCH_SIZE, "max_batch_sequence_tokens": BATCH_TOKENS,
         "learning_rate": LEARNING_RATE, "checkpoint_interval": CHECKPOINT_INTERVAL,
         "generation_contract": CONTRACT, "tab_boundary": TAB_BOUNDARY,
@@ -271,6 +285,8 @@ def main():
         "script_sha256": sha256(Path(__file__).read_bytes()).hexdigest(),
         "packages": {name: version(name) for name in ("tinker", "tinker-cookbook", "tml-renderers")},
     }
+    if args.image_briefs:
+        manifest["image_briefs"] = True
     print(json.dumps({"manifest": manifest}), flush=True)
     if not args.check_only:
         train(args, renderer, batches, manifest)

@@ -48,7 +48,7 @@ def examples(root, pilot=False):
         for cid in r["display"]:
             image = (root / cid / "render.png").resolve()
             with Image.open(image) as im:
-                if im.format != "PNG" or im.size != (768, 768):
+                if im.format != "PNG" or not all(v > 0 for v in im.size):
                     raise ValueError(f"Unexpected render: {image}")
                 im.verify()
             records.append(dict(split=split, brief=r["brief"], brief_id=r["id"],

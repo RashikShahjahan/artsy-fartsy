@@ -124,8 +124,8 @@ async def render_code(code, seed):
         return None, detail or f"Renderer exited with status {proc.returncode}"
     try:
         with Image.open(BytesIO(png)) as image:
-            if image.format != "PNG" or image.size != (768, 768):
-                return None, "Expected a 768 × 768 PNG"
+            if image.format != "PNG" or not all(v > 0 for v in image.size):
+                return None, "Expected a valid PNG"
             image.verify()
     except (OSError, SyntaxError, Image.DecompressionBombError) as error:
         return None, f"Invalid PNG: {error}"

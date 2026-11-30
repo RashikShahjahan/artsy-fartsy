@@ -19,9 +19,10 @@ HERE = Path(__file__).resolve().parent
 BASE = "thinkingmachines/Inkling-2-Mini:peft:65536:free"
 JUDGE = BASE
 TINKER = "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1"
-IMAGE = "sha256:73e1b8beabd247eab7a4eeb9eed52611e197c781ea96b56976b7505bde86e663"
+IMAGE = "sha256:8de52a3d73fa28ec65d1a680d19a941544aa4fe216308f3d23a5104468916e76"
 CONTRACT = ("Write a self-contained static p5.js 1.11.3 global-mode sketch. "
-            "Use function setup(), createCanvas(768, 768), pixelDensity(1), and draw the finished "
+            "Use function setup(), createCanvas() with dimensions suited to the artwork, "
+            "and pixelDensity(1). Draw the finished "
             "image by the first frame. No external files, captions, or signature. Return only JavaScript.")
 RUBRIC = ("Act as a curator of geometric prints. Consider this brief and all four anonymous renders. "
           "Select every piece you would keep on its artistic merits for the brief. Choose one favorite "
@@ -123,14 +124,14 @@ async def generate(root, row, cid, client, sampler, renderer):
             raise RuntimeError("Docker failed to start renderer: "+err.decode()[:300])
         if proc.returncode == 0:
             with Image.open(BytesIO(png)) as image:
-                valid = image.format == "PNG" and image.size == (768,768)
+                valid = image.format == "PNG" and all(v > 0 for v in image.size)
                 image.verify()
             if valid:
                 target = out/"render.part"
                 target.write_bytes(png)
                 target.replace(out/"render.png")
                 return
-        (out/f"{attempt}.error").write_bytes(err[:2000] or b"Invalid canvas size")
+        (out/f"{attempt}.error").write_bytes(err[:2000] or b"Invalid PNG render")
     raise RuntimeError(f"No valid render for {cid}")
 
 async def judge(root, row, client):
