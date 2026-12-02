@@ -1,0 +1,22 @@
+{
+  "version": "abstract-p5js-target-v1",
+  "training_revision": "b4425ac182199955c9d519fd30dfbae785f8bacc",
+  "training_prompts_sha256": "05fe29e06145cc98bb8faefa574dd0a0d9ec5b21ccdfff8516975e1ab00853ca",
+  "eval_prompts_sha256": "aba1b35a7638770ffe3b9787452554707b635697a9ec8a22c97be099376ad874",
+  "rows": 200,
+  "visual_families": 10,
+  "algorithm_families": 20,
+  "style_algorithm_pairs": 100,
+  "prompt_modes": {
+    "visual-brief": 100,
+    "method-specified": 100
+  },
+  "rows_per_style_algorithm_mode": 1,
+  "first_20_balanced": true,
+  "overlap_checks_without_shared_instructions": {
+    "normalized_exact_train_brief_matches": 0,
+    "shared_train_ids": 0,
+    "shared_complete_sentences_of_at_least_5_words": 0,
+    "max_word_trigram_jaccard_to_training": 0.0698
+  }
+}
