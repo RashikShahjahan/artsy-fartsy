@@ -15,8 +15,8 @@ from training.p5js_render import SketchFailure
 CANVAS_SIZE = (1920, 1200)
 MAX_SOURCE_BYTES = 65_536
 MAX_PNG_BYTES = 8 * 1024 * 1024
-MIN_ADHERENCE = 2
-REWARD_VERSION = "p5js-reliability-v1"
+MIN_ADHERENCE = 4
+REWARD_VERSION = "p5js-reliability-v3"
 
 @dataclass(frozen=True)
 class AdherenceJudgment:
@@ -38,6 +38,7 @@ class AdherenceJudgment:
 
 Render = Callable[[str, int], Awaitable[bytes]]
 Judge = Callable[[str, bytes], Awaitable[int | AdherenceJudgment]]
+CodeJudge = Callable[[str, str], Awaitable[int | AdherenceJudgment]]
 
 
 @dataclass(frozen=True)
@@ -72,16 +73,20 @@ def uniform_frame(png: bytes) -> bool:
 class P5Episode:
     """A grader failure leaves the same action pending. A retry reuses its verified frame."""
 
-    def __init__(self, brief: str, user_prompt: str, seed: int, *, render: Render, judge: Judge):
+    def __init__(self, brief: str, user_prompt: str, seed: int, *, render: Render,
+                 judge: Judge | None = None, code_judge: CodeJudge | None = None):
         if not brief.strip() or not user_prompt.strip():
             raise ValueError("An episode requires an art brief and the policy's user prompt")
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("Use an unsigned 32-bit render seed")
+        if (judge is None) == (code_judge is None):
+            raise ValueError("Supply one adherence judge")
         self.brief = brief
         self.user_prompt = user_prompt
         self.seed = seed
         self.render = render
         self.judge = judge
+        self.code_judge = code_judge
         self._lock = asyncio.Lock()
         self._action = None
         self._frame = None
@@ -123,7 +128,13 @@ class P5Episode:
                     if flat:
                         status, reward, detail = "blank", 0, "All composited pixels are identical"
                     else:
-                        grade = await self.judge(self.brief, png)
+                        if self.code_judge is not None:
+                            grade = await self.code_judge(self.brief, source)
+                            label = "Code-inferred adherence"
+                        else:
+                            assert self.judge is not None
+                            grade = await self.judge(self.brief, png)
+                            label = "Visible adherence"
                         if isinstance(grade, AdherenceJudgment):
                             judgment = grade
                             adherence = grade.adherence_score
@@ -133,7 +144,7 @@ class P5Episode:
                             raise RuntimeError("Adherence grader returned an invalid score")
                         reward = int(adherence >= MIN_ADHERENCE)
                         status = "usable" if reward else "off_brief"
-                        detail = f"Visible adherence {adherence}/4"
+                        detail = f"{label} {adherence}/4"
             self._result = P5Result(reward, status, detail, self.seed, source_hash, image_hash,
                                     adherence, monotonic() - self._started,
                                     judgment.visible_text if judgment else None,

@@ -16,19 +16,19 @@ Use the renderer and final-response extraction already exercised by the experime
 
 ## Terminal reward
 
-Use three outcomes for the first pilot. These values and the adherence threshold are design choices to validate.
+Use three outcomes for the first pilot, with code-only adherence at a 4/4 cutoff.
 
 | Reward | Outcome |
 |---:|---|
 | −1 | The model returned no usable JavaScript, the sketch raised an exception, exceeded its time or memory budget, or failed the canvas contract. |
-| 0 | A valid frame is exactly uniform after compositing onto the review background, or the v3 adherence judge scores the image 0 or 1 out of 4. |
-| +1 | The frame passes the execution contract, has visible variation, and scores at least 2/4 on visible adherence. |
+| 0 | A valid frame is exactly uniform after compositing onto the review background, or the code judge scores adherence below 4/4. |
+| +1 | The frame passes the execution contract, has visible variation, and the code judge scores adherence 4/4. |
 
-The middle tier gives the policy credit for getting past execution while reserving the full reward for a meaningful attempt. A jaw-dropping 2/4 print and a literal 4/4 diagram both get +1. This deliberately accepts some partial adherence to limit pressure on style. Track the entire 0–4 distribution and the content flags. Audit the threshold on training-distribution samples before tuning it. For method-specified briefs, use the existing source-and-image method check on validation to detect shortcuts.
+The middle tier gives the policy credit for getting past execution. Track the entire 0–4 distribution and the content flags. Audit the threshold on training-distribution samples before tuning it. For method-specified briefs, use the existing source-and-image method check on validation to detect shortcuts.
 
-Inkling-2-Mini free sees only the brief and anonymized first frame, in a fresh call using the frozen adherence rubric. A solid frame can be verified automatically. Send a nearly uniform frame through the ordinary adherence check: a sparse pale drawing can satisfy its brief, and paper grain alone can have high pixel variance. Pixel entropy, coverage, drawing-call count, execution speed within budget, and code length earn no extra points. Human picks stay outside the reward. [Adherence anchors](../evaluation/abstract-p5js-target-v1/judge-rubric.md)
+For a verified nonuniform frame, free Inkling-2-Mini receives the brief and exact submitted JavaScript. It traces the code to infer how well the first frame would match the brief. Pixel entropy, coverage, drawing-call count, execution speed within budget, and code length earn no extra points. Human picks stay outside the reward. [Code judge prompt](../training/p5js_cookbook.py)
 
-Distinguish environmental errors from model outcomes. A failed control render, unavailable worker, lost attachment, or invalid judge response makes the episode pending. Retry the same source, seed, and grading configuration after recovery. Persist successful stages by input fingerprint so a retry cannot silently resample a sketch. For ambiguous container kills, record the watchdog and container state before assigning blame.
+Distinguish environmental errors from model outcomes. A failed control render, unavailable worker, or invalid judge response makes the episode pending. Retry the same source, seed, and grading configuration after recovery. Persist successful stages by input fingerprint so a retry cannot silently resample a sketch. For ambiguous container kills, record the watchdog and container state before assigning blame.
 
 The verifier attributes a memory failure when the sketch has started, Docker records an OOM kill, the container's own kernel counters confirm an OOM kill at its 1 GiB limit, and a reference sketch passes on the worker. An unexplained exit 137 remains pending.
 
@@ -62,7 +62,7 @@ Compare each candidate with its frozen SFT parent on held-out briefs using match
 1. **First-attempt usable frame rate** is the main metric: fraction with reward +1. Also report raw render success so the cause of a gain is visible.
 2. **Regression counts** cover syntax and format, runtime exceptions, genuine execution limits, exact blanks, and rendered but visibly off-brief frames. Report infrastructure failures separately.
 3. **Human visual preference** compares anonymous matched outputs with the model identity and adherence score hidden. Include ties and the number of briefs on which both rendered. Check for repeated safe compositions or lost detail, including on formerly reliable prompt families.
-4. **Decision:** prefer a checkpoint that improves first-attempt usable frames and preserves the reviewer's preference within a tolerance agreed before seeing results. If the gain comes mainly from a generic motif that crosses the 2/4 threshold, revisit the verifier before continuing training.
+4. **Decision:** prefer a checkpoint that improves first-attempt usable frames and preserves the reviewer's preference within a tolerance agreed before seeing results. If the gain comes mainly from a generic motif that earns 4/4, revisit the verifier before continuing training.
 
 A repair policy is a separate follow-up if interactive use becomes a goal. Give it one failed submission and one concise diagnostic, then allow one replacement. Measure recovery conditional on initial failure and report first-attempt success separately. The existing single-turn benchmark directly measures the initial-submission policy.
 
@@ -73,13 +73,11 @@ Run from `~/artsy-fartsy` on rashik-dev with the benchmark's native Inkling envi
 ```python
 from functools import partial
 import tinker
-from training.p5js_cookbook import InklingAdherenceJudge, P5EnvFactory, make_policy_renderer
+from training.p5js_cookbook import P5EnvFactory
 from training.p5js_render import prepare_renderer_image, render_sketch
 
 image = prepare_renderer_image()
-policy_renderer = make_policy_renderer()
-judge = await InklingAdherenceJudge.create(tinker.ServiceClient(), renderer=policy_renderer)
-make_env = P5EnvFactory(policy_renderer, partial(render_sketch, image=image), judge.grade)
+make_env = await P5EnvFactory.create(tinker.ServiceClient(), partial(render_sketch, image=image))
 env = make_env(brief, render_seed)
 observation, stop = await env.initial_observation()
 # Pass the policy sampler's token IDs and actual stop reason, including length termination.
@@ -88,14 +86,14 @@ result = await env.step(sequence.tokens, extra={"stop_reason": sequence.stop_rea
 
 Create a fresh environment for each sampled completion. Use the same `render_seed` within a prompt group. For the proposed SFT parent, call `validate_sft_checkpoint` from the Cookbook adapter on the checkpoint manifest before constructing a training client.
 
-To replay the frozen eval, activate the native environment, configure its Tinker credentials, and run these commands from the repository root. The output directory holds a per-case reward ledger, a summary by model, the input and code fingerprints, and the verified frames. Running the same command resumes pending cases with matching fingerprints.
+To reproduce the frozen image-judge baseline, activate the native environment, configure its Tinker credentials, and run these commands from the repository root. The output directory holds a per-case reward ledger, a summary by model, the input and code fingerprints, and the verified frames. The code-only eval below grades the same verified submissions.
 
 ```sh
 image_id=$(python -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
 P5JS_TEST_IMAGE="$image_id" python -m unittest discover -s tests -p 'test_p5js*.py' -v
 python -m evaluation.replay_p5js_rl \
   --run eval-results/abstract-target-v1-low \
-  --output eval-results/abstract-target-v1-low-p5js-rl \
+  --output eval-results/abstract-target-v1-low-p5js-rl-v3-replay \
   --image "$image_id" --concurrency 4
 ```
 
@@ -103,14 +101,38 @@ python -m evaluation.replay_p5js_rl \
 
 All 600 saved completions received a terminal reward on rashik-dev. Each model answered the same 200 briefs. The replay preserved the original model tokens and render seeds. Of 385 verified frames, eight were exactly uniform. Of the remaining 377, 372 matched the archived v3 judgment's PNG hash and five required a fresh Inkling grade.
 
-| Model | Verified frames | Reward −1 | Reward 0 | Reward +1 | Usable per attempt |
-|---|---:|---:|---:|---:|---:|
-| Base | 147 | 53 | 12 | 135 | 67.5% |
-| Reasoning-and-code SFT | 142 | 58 | 18 | 124 | 62.0% |
-| Code-only SFT | 96 | 104 | 44 | 52 | 26.0% |
+The 3/4 and 4/4 rescores reused all saved frames and judgments. The per-case results, summaries, and input fingerprints are in `eval-results/abstract-target-v1-low-p5js-rl-v2` and `eval-results/abstract-target-v1-low-p5js-rl-v3` on rashik-dev.
+
+| Model | Verified frames | Reward −1 | Reward 0 at 4/4 | Usable at 4/4 | Usable at 3/4 | Usable at 2/4 |
+|---|---:|---:|---:|---:|---:|---:|
+| Base | 147 | 53 | 75 | 72 (36.0%) | 109 (54.5%) | 135 (67.5%) |
+| Reasoning-and-code SFT | 142 | 58 | 97 | 45 (22.5%) | 86 (43.0%) | 124 (62.0%) |
+| Code-only SFT | 96 | 104 | 91 | 5 (2.5%) | 26 (13.0%) | 52 (26.0%) |
 
 All 163 submissions formerly labeled as first-frame wait timeouts surfaced a browser exception. The seven archived renderer exits with status 137 split into four confirmed time limits and three confirmed memory limits. The verifier located a sketch line for 175 of the 186 browser exceptions.
 
 All four known blank-looking examples received zero reward. The affine scene and Burning Ship had exactly uniform frames. The hollow cube and inactive automaton produced nonuniform frames with visible adherence 0/4. These four cases informed the verifier design and serve as regressions.
 
 A separate native Cookbook smoke test submitted archived reasoning-and-code tokens, rendered the frame, obtained a fresh 4/4 Inkling grade and returned terminal reward +1. The replay measures the parent models before RL training. Human visual preference remains a separate evaluation.
+
+## Code-only adherence variant
+
+The code-only judge receives the brief and the exact decoded JavaScript from each of the 377 nonuniform verified frames. It estimates the first frame using the 0–4 visible-adherence scale. It uses the same free Inkling-2-Mini model, retry settings, and 4/4 reward cutoff as the image comparison. Execution failures and uniform frames retain their original outcomes. The comparison records both judgments per case and measures agreement on the paired scores.
+
+Inkling returned 376 code judgments. One reasoning-and-code submission remained pending after retries. On the paired results, 109 submissions passed only with the code judge and 35 passed only with the image judge. Counts below use the same 200 attempts per model.
+
+| Model | Image 4/4 | Code 4/4 | Code judgment pending |
+|---|---:|---:|---:|
+| Base | 72 | 104 | 0 |
+| Reasoning-and-code SFT | 45 | 82 | 1 |
+| Code-only SFT | 5 | 10 | 0 |
+
+Run from the server checkout with the native Inkling environment.
+
+```sh
+python -m evaluation.score_p5js_code \
+  --run eval-results/abstract-target-v1-low \
+  --replay eval-results/abstract-target-v1-low-p5js-rl \
+  --baseline eval-results/abstract-target-v1-low-p5js-rl-v3 \
+  --output eval-results/abstract-target-v1-low-p5js-rl-code-v1
+```

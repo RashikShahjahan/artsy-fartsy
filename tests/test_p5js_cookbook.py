@@ -8,11 +8,46 @@ from unittest.mock import AsyncMock, patch
 from PIL import Image
 
 from training.p5js_cookbook import (
-    InklingAdherenceJudge, JUDGE_PROMPT, P5EnvFactory, POLICY_EFFORT, user_prompt_for,
+    CODE_JUDGE_PROMPT, InklingAdherenceJudge, JUDGE_MODEL, JUDGE_PROMPT, P5EnvFactory,
+    POLICY_EFFORT, user_prompt_for,
 )
 
 
 class CookbookTests(unittest.IsolatedAsyncioTestCase):
+    async def test_default_factory_judges_verified_source_at_four_out_of_four(self):
+        source = "function setup() { createCanvas(1920, 1200); line(0, 0, 3, 5); }"
+        png = BytesIO()
+        frame = Image.new("RGB", (1920, 1200), "white")
+        frame.putpixel((3, 5), (0, 0, 0))
+        frame.save(png, format="PNG")
+        render = AsyncMock(return_value=png.getvalue())
+        sequence = SimpleNamespace(tokens=[5], stop_reason="stop")
+        sampler = SimpleNamespace(
+            sample_async=AsyncMock(return_value=SimpleNamespace(sequences=[sequence])),
+        )
+        service = SimpleNamespace(create_sampling_client_async=AsyncMock(return_value=sampler))
+
+        def prompt(messages, *, effort):
+            self.assertEqual(messages[0], {"role": "system", "content": CODE_JUDGE_PROMPT})
+            self.assertEqual(json.loads(messages[1]["content"]),
+                             {"art_brief": "Draw a line.", "p5js_source": source})
+            self.assertEqual(effort, 0.2)
+            return messages
+
+        renderer = SimpleNamespace(build_generation_prompt=prompt, get_stop_sequences=lambda: [42])
+        factory = await P5EnvFactory.create(service, render, policy_renderer=renderer)
+        service.create_sampling_client_async.assert_awaited_once_with(base_model=JUDGE_MODEL)
+        for score, reward in ((3, 0), (4, 1)):
+            with self.subTest(score=score):
+                grade = json.dumps(dict(adherence_score=score, visible_text=False,
+                                        recognizable_subject=False, evidence="Draws a line."))
+                with patch("training.p5js_cookbook.extract_code", side_effect=[(source, None), (grade, None)]):
+                    result = await factory("Draw a line.", 100).step([10], extra={"stop_reason": "stop"})
+                self.assertEqual(result.reward, reward)
+                self.assertEqual(result.logs["detail"], f"Code-inferred adherence {score}/4")
+        self.assertEqual(sampler.sample_async.await_count, 2)
+        self.assertEqual(render.await_count, 2)
+
     async def test_truncated_completion_is_terminal_and_never_rendered(self):
         renderer = SimpleNamespace(
             build_generation_prompt=lambda messages, effort: (messages, effort),

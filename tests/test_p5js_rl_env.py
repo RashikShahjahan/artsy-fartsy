@@ -39,7 +39,8 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
                 judge = AsyncMock(return_value=AdherenceJudgment(score, False, False, "One pale mark."))
                 env = self.episode(AsyncMock(return_value=png), judge)
                 result = await env.step(SOURCE)
-                self.assertEqual(result.reward, int(score >= 2))
+                self.assertEqual((result.reward, result.status),
+                                 (1, "usable") if score == 4 else (0, "off_brief"))
                 self.assertEqual(result.adherence_score, score)
                 self.assertEqual(result.adherence_evidence, "One pale mark.")
                 self.assertFalse(result.visible_text)
