@@ -12,7 +12,7 @@ Start from the reasoning-and-code SFT. It produced a first frame on 142 of 200 b
 | Termination | Stop on a valid captured frame, a submission error, a browser exception, or exhaustion of the sketch budget. There is one submission per episode. |
 | Training feedback | One terminal reward. Log the failure phase, first browser exception and sketch line, elapsed time, seed, source hash, and PNG hash when available. The first-attempt policy sees only the original user request. |
 
-Use the renderer and final-response extraction already exercised by the experiment. The existing GRPO entry point checks for mini-SWE or drawing-tool checkpoint contracts. Add a dedicated p5.js adapter for this single-turn checkpoint, validating its own model, renderer, state path and sampler path. Reuse the rollout, checkpoint, and frozen-reference KL machinery where compatible. [Renderer](../runtime/p5js/render.py) · [Sampling and extraction](../evaluation/inkling_pilot/artist_keeper_sample.py) · [Trainer contracts](../training/grpo.py)
+The single-turn trainer uses the renderer and final-response extraction already exercised by the experiment. It validates the balanced 2k reasoning-and-code parent and uses that parent's sampler as its frozen KL reference. [Renderer](../runtime/p5js/render.py) · [Sampling and extraction](../evaluation/inkling_pilot/artist_keeper_sample.py) · [p5.js trainer](../training/p5js_grpo.py)
 
 ## Terminal reward
 
@@ -84,9 +84,29 @@ observation, stop = await env.initial_observation()
 result = await env.step(sequence.tokens, extra={"stop_reason": sequence.stop_reason})
 ```
 
-Create a fresh environment for each sampled completion. Use the same `render_seed` within a prompt group. For the proposed SFT parent, call `validate_sft_checkpoint` from the Cookbook adapter on the checkpoint manifest before constructing a training client.
+Create a fresh environment for each sampled completion. Use the same `render_seed` within a prompt group. The Cookbook adapter's `validate_sft_checkpoint` is specific to the earlier 1k benchmark parent. The pilot has its own validator for the balanced 2k parent's original `final.json` and `manifest.json`.
 
-To reproduce the frozen image-judge baseline, activate the native environment, configure its Tinker credentials, and run these commands from the repository root. The output directory holds a per-case reward ledger, a summary by model, the input and code fingerprints, and the verified frames. The code-only eval below grades the same verified submissions.
+## Running the one-update pilot
+
+On rashik-dev, activate the native Inkling environment and run from `~/artsy-fartsy` in tmux. Use the balanced 2,000-example reasoning-and-code run with seed `20261129`, LoRA rank 64, and final SFT step 125. Set `pilot_parent_dir` to that run's directory. The training JSONL takes a plain `prompt` and an optional string `id` on each row. The trainer selects the first `--groups` rows in file order and rejects duplicate briefs, duplicate IDs, and exact matches against the frozen benchmark.
+
+```sh
+pilot_image=$(python -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
+python -m training.p5js_grpo \
+  --prompts path/to/training-prompts.jsonl \
+  --parent-final "$pilot_parent_dir/final.json" \
+  --parent-manifest "$pilot_parent_dir/manifest.json" \
+  --run-dir path/to/pilot-run --image "$pilot_image" \
+  --groups 64 --group-size 4 --concurrency 8 --render-concurrency 2 --no-update
+```
+
+The run directory stores sampled token IDs, behavior log probabilities, actual stop reasons, rendering artifacts, and terminal grades. Retry with the same settings to fill pending episodes from the saved samples. After reviewing `summary.json`, rerun the command with `--no-update` removed to reuse the completed rollouts and apply one optimizer step. Add `--update-groups N` to restrict the update to the first N complete groups in input order. The default is to use all groups. The update requires at least one selected group with a nonzero task advantage on sampled tokens.
+
+By default, the trainer sends all selected completions with sampled tokens in one backward pass. Set `--microbatch-tokens N` to cap input tokens per pass and accumulate gradients across passes before the single optimizer step. An existing update keeps its saved cap or full-batch setting when the flag is omitted. The trainer writes the new state and sampler paths to `final.json`.
+
+## Reproducing the frozen image-judge baseline
+
+Activate the native environment, configure its Tinker credentials, and run these commands from the repository root. The output directory holds a per-case reward ledger, a summary by model, the input and code fingerprints, and the verified frames. The code-only eval below grades the same verified submissions.
 
 ```sh
 image_id=$(python -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
