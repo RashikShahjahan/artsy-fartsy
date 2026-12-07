@@ -7,10 +7,12 @@ import re
 from drawing.dataset_specs import DIFFICULTIES, SAFETY_CATEGORIES
 
 
-def load_specs(path: Path) -> list[dict]:
+def load_specs(path: Path, *, raw: bytes | None = None) -> list[dict]:
+    if raw is None:
+        raw = path.read_bytes()
     specs = []
     ids, prompts = set(), set()
-    for line_number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, line in enumerate(raw.decode("utf-8").splitlines(), 1):
         if not line.strip():
             continue
         row = json.loads(line)

@@ -1,5 +1,4 @@
 """Consumer drawing API. No internal workspaces, datasets, or training endpoints."""
-import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -12,46 +11,21 @@ import threading
 from urllib.parse import urlsplit
 from uuid import uuid4
 
+from drawing.worker import RUN_ID, content_hash, validate_parent
+
 from . import speech
 
 ROOT = Path(__file__).resolve().parents[2]
 JOBS = Path(os.getenv('ARTSY_CLIENT_JOBS', str(ROOT / 'episodes/client'))).expanduser().resolve()
 PORT = int(os.getenv('ARTSY_CLIENT_API_PORT', '3001'))
 MODEL = os.getenv('ARTSY_CLIENT_MODEL', 'artsy/rlhf-experiment10-genai1000-linear-epoch1-kl-budget-recovery')
-RUN_ID = re.compile(r'[a-f0-9]{32}')
 ACTIVE = {'queued', 'running', 'stopping'}
-
-
-def content_hash(path):
-    path = Path(path)
-    return hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
 
 
 def write_json(path, value):
     temporary = path.with_suffix('.tmp')
     temporary.write_text(json.dumps(value))
     temporary.replace(path)
-
-
-def validate_parent(root, ident):
-    if not isinstance(ident, str) or not RUN_ID.fullmatch(ident):
-        raise ValueError('Choose a completed drawing to edit.')
-    directory = root / ident
-    try:
-        job = json.loads((directory / 'job.json').read_text())
-        result = json.loads((directory / 'output/result.json').read_text())
-        source, image = directory / 'output/program.py', directory / 'output/image.png'
-        paused = result.get('outcome') == 'incomplete' and result.get('turnLimitReached') is True
-        if (job.get('state') != 'completed'
-                or not (result.get('outcome') == 'submitted' or paused)
-                or not source.is_file() or source.stat().st_size > 64 * 1024
-                or (not paused and not image.is_file())
-                or content_hash(source) != result.get('sourceHash')
-                or content_hash(image) != result.get('imageHash')):
-            raise ValueError('The original drawing is incomplete or has changed. Start a new drawing.')
-    except (OSError, AttributeError, json.JSONDecodeError) as error:
-        raise ValueError('That drawing is unavailable. Start a new drawing.') from error
-    return directory
 
 
 def generation_request(body, root):

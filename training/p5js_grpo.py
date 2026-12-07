@@ -5,6 +5,7 @@ from collections import Counter
 from dataclasses import replace
 from hashlib import sha256
 from importlib.metadata import version
+from inspect import getsource
 import json
 import math
 from pathlib import Path
@@ -13,14 +14,15 @@ import time
 from dotenv import load_dotenv
 import tinker
 
+from training import p5js_cookbook, p5js_env, p5js_render
 from training.p5js_cookbook import (
-    CODE_JUDGE_PROMPT,
-    JUDGE_ATTEMPTS,
     POLICY_EFFORT,
     POLICY_MAX_TOKENS,
     POLICY_MODEL,
     POLICY_RENDERER,
+    POLICY_SUFFIX,
     POLICY_TEMPERATURE,
+    POLICY_TOKENIZER,
     P5EnvFactory,
     make_policy_renderer,
 )
@@ -30,6 +32,11 @@ from training.run_store import atomic_json, atomic_text, run_lock
 
 PARENT = "tinker://4bbd4736-ba7d-5754-acca-ddf7819d8faa:train:0"
 BENCHMARK = Path(__file__).resolve().parents[1] / "evaluation/abstract-p5js-target-v1/prompts.jsonl"
+LEGACY_POLICY_INPUT = {
+    "tokenizer": "thinkingmachines/Inkling-2-Mini",
+    "policy_suffix_sha256": "8ed5a29e9b681505438e5054d242710260af6ba9595933261f602a296a33abe5",
+}
+LEGACY_HOST_RENDERER = "7423ac5661cd175ac5087bede5b21b24e9b4b2be9c015c437c172949d9c8394c"
 
 
 def read_json(path):
@@ -99,6 +106,60 @@ def bind_manifest(path, config):
         atomic_json(path, config)
 
 
+def fingerprint(value):
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return sha256(encoded.encode()).hexdigest()
+
+
+def reward_contract(image, renderer, packages):
+    return {
+        "version": p5js_env.CODE_REWARD_VERSION,
+        "min_adherence": p5js_env.MIN_ADHERENCE,
+        "judge": p5js_cookbook.code_judge_contract(renderer),
+        "render": {
+            "image": image,
+            "host_sha256": sha256(Path(p5js_render.__file__).read_bytes()).hexdigest(),
+        },
+        "packages": {**packages, "Pillow": version("Pillow")},
+        "implementation_sha256": {
+            "episode": sha256(Path(p5js_env.__file__).read_bytes()).hexdigest(),
+            "adapter": sha256(getsource(p5js_cookbook.P5CookbookEnv.step).encode()).hexdigest(),
+            "judge": sha256(getsource(p5js_cookbook.grade_code).encode()).hexdigest(),
+            "judge_parser": sha256(getsource(p5js_cookbook.parse_judgment).encode()).hexdigest(),
+            "factory": sha256(getsource(p5js_cookbook.P5EnvFactory).encode()).hexdigest(),
+            "extraction": sha256(getsource(p5js_cookbook.extract_code).encode()).hexdigest(),
+        },
+    }
+
+
+def bind_sampling_manifest(path, config):
+    if not path.exists():
+        atomic_json(path, config)
+        return None
+    previous = read_json(path)
+    legacy_fields = {"image", "judge_prompt_sha256", "judge_attempts"}
+    legacy_image = None
+    if legacy_fields <= previous.keys() and not previous.keys() & LEGACY_POLICY_INPUT.keys():
+        legacy_image = previous["image"]
+        previous = {**{key: value for key, value in previous.items() if key not in legacy_fields},
+                    **LEGACY_POLICY_INPUT}
+    if previous != config:
+        changed = sorted(key for key in config.keys() | previous.keys()
+                         if config.get(key) != previous.get(key))
+        raise ValueError(f"Incompatible sampling settings: {', '.join(changed)}")
+    return legacy_image
+
+
+def activate_reward_contract(run_dir, contract):
+    path = run_dir / "reward-contract.json"
+    identity = fingerprint(contract)
+    record = {"reward_fingerprint": identity, "contract": contract}
+    if not path.exists() or read_json(path) != record:
+        (run_dir / "summary.json").unlink(missing_ok=True)
+        atomic_json(path, record)
+    return identity
+
+
 def validate_logprobs(logprobs, count):
     if logprobs is None or len(logprobs) != count or any(
         lp is None or not math.isfinite(lp) or lp > 0 for lp in logprobs
@@ -106,27 +167,40 @@ def validate_logprobs(logprobs, count):
         raise ValueError("Missing or invalid log probabilities for sampled tokens")
 
 
-async def rollout(args, factory, sampler, policy_gate, group, draw, row):
+async def rollout(args, factory, sampler, policy_gate, group, draw, row, contract, legacy_image):
     directory = args.run_dir / "rollouts" / f"{group:03d}-{draw:02d}"
     directory.mkdir(parents=True, exist_ok=True)
     sample_path = directory / "sample.json"
     result_path = directory / "result.json"
     source_path = directory / "sketch.js"
     frame_path = directory / "frame.png"
+    frame_manifest = directory / "frame.json"
     render_seed = args.seed + group
     sample_seed = args.seed + group * args.group_size + draw
 
     async def cached_render(source, seed):
-        if source_path.exists():
-            if source_path.read_bytes() != source.encode("utf-8"):
-                raise ValueError(f"Cached sketch differs at {source_path}")
-        else:
-            atomic_text(source_path, source)
+        source_bytes = source.encode("utf-8")
+        render_config = contract["render"]
+        key = {"render": render_config, "seed": seed, "source_sha256": sha256(source_bytes).hexdigest()}
         if frame_path.exists():
-            return frame_path.read_bytes()
+            png = frame_path.read_bytes()
+            expected = {**key, "image_sha256": sha256(png).hexdigest()}
+            if frame_manifest.exists():
+                if read_json(frame_manifest) == expected:
+                    return png
+            elif (legacy_image == render_config["image"]
+                  and render_config["host_sha256"] == LEGACY_HOST_RENDERER
+                  and source_path.exists() and source_path.read_bytes() == source_bytes):
+                atomic_json(frame_manifest, expected)
+                return png
+        if not source_path.exists() or source_path.read_bytes() != source_bytes:
+            if frame_path.exists() and not frame_manifest.exists():
+                atomic_json(frame_manifest, {})
+            atomic_text(source_path, source)
         png = await factory.render(source, seed)
         temporary = frame_path.with_suffix(".tmp")
         temporary.write_bytes(png)
+        atomic_json(frame_manifest, {**key, "image_sha256": sha256(png).hexdigest()})
         temporary.replace(frame_path)
         return png
 
@@ -148,15 +222,22 @@ async def rollout(args, factory, sampler, policy_gate, group, draw, row):
             "tokens": sequence.tokens, "logprobs": sequence.logprobs or [],
             "stop_reason": sequence.stop_reason,
         }
-        validate_logprobs(sample["logprobs"], len(sample["tokens"]))
+    metadata = {"id": row["id"], "brief": row["prompt"], "render_seed": render_seed,
+                "sample_seed": sample_seed}
+    if any(sample.get(key) != value for key, value in metadata.items()):
+        raise ValueError(f"Cached sample metadata differs at {sample_path}")
+    validate_logprobs(sample["logprobs"], len(sample["tokens"]))
+    if not sample_path.exists():
         atomic_json(sample_path, sample)
-    if result_path.exists():
-        result = read_json(result_path)
-    else:
+    grade_key = {"reward_fingerprint": fingerprint(contract), "sample_fingerprint": fingerprint(sample)}
+    result = read_json(result_path) if result_path.exists() else None
+    if result is None or any(result.get(key) != value for key, value in grade_key.items()):
+        (args.run_dir / "summary.json").unlink(missing_ok=True)
+        result_path.unlink(missing_ok=True)
         grade = await env.step(sample["tokens"], extra={"stop_reason": sample["stop_reason"]})
         if not grade.episode_done or grade.reward not in (-1, 0, 1):
             raise ValueError(f"Invalid terminal result: {row['id']}")
-        result = {"reward": grade.reward, "metrics": grade.metrics, "logs": grade.logs}
+        result = {**grade_key, "reward": grade.reward, "metrics": grade.metrics, "logs": grade.logs}
         atomic_json(result_path, result)
     return sample, result
 
@@ -178,19 +259,21 @@ def summarize(outcomes, group_size, elapsed_seconds):
     }
 
 
-async def collect(args, factory, sampler, rows):
+async def collect(args, factory, sampler, rows, contract, legacy_image=None):
     started = time.monotonic()
     policy_gate = asyncio.Semaphore(args.concurrency)
     # Keep the number of full episodes and renderer processes bounded independently.
     episode_gate = asyncio.Semaphore(2 * args.concurrency)
     total = len(rows) * args.group_size
     done = 0
+    summary_path = args.run_dir / "summary.json"
 
     async def collect_one(group, draw, row):
         nonlocal done
         async with episode_gate:
             try:
-                return await rollout(args, factory, sampler, policy_gate, group, draw, row)
+                return await rollout(args, factory, sampler, policy_gate, group, draw, row,
+                                     contract, legacy_image)
             finally:
                 done += 1
                 if done == 1 or done % 8 == 0 or done == total:
@@ -208,12 +291,18 @@ async def collect(args, factory, sampler, rows):
     ]
     atomic_json(args.run_dir / "pending.json", failures)
     if failures:
+        summary_path.unlink(missing_ok=True)
         raise RuntimeError(f"{len(failures)} rollouts remain pending. See pending.json and retry this run")
-    summary_path = args.run_dir / "summary.json"
-    if summary_path.exists():
-        summary = read_json(summary_path)
-    else:
-        summary = summarize(outcomes, args.group_size, time.monotonic() - started)
+    summary_key = {
+        "reward_fingerprint": fingerprint(contract),
+        "results_fingerprint": fingerprint([result for _, result in outcomes]),
+    }
+    summary = read_json(summary_path) if summary_path.exists() else None
+    if summary is None or any(summary.get(key) != value for key, value in summary_key.items()):
+        summary = {
+            **summarize(outcomes, args.group_size, time.monotonic() - started),
+            **summary_key,
+        }
         atomic_json(summary_path, summary)
     print(json.dumps({"summary": summary}), flush=True)
     return outcomes
@@ -294,22 +383,49 @@ def microbatches(examples, limit):
         yield batch
 
 
-async def update(args, service, parent, reference, outcomes):
+def committed_update(run_dir):
+    for name in ("final.json", "update.json"):
+        path = run_dir / name
+        if path.exists():
+            return path, read_json(path)
+    return None
+
+
+def validate_committed_update(committed, identity):
+    if committed.get("reward_fingerprint") != identity and "reward_fingerprint" in committed:
+        raise ValueError("This directory has a committed optimizer update for a different reward contract. "
+                         "Use a new run directory for an update under the current contract.")
+
+
+async def update(args, service, parent, reference, outcomes, identity):
     final_path = args.run_dir / "final.json"
     step_path = args.run_dir / "update.json"
     settings_path = args.run_dir / "update-settings.json"
+    existing = committed_update(args.run_dir)
+    checkpoint = None
+    if existing is not None:
+        _, checkpoint = existing
+        validate_committed_update(checkpoint, identity)
+    elif (identity is None or outcomes is None or len(outcomes) != args.groups * args.group_size or any(
+        result.get("reward_fingerprint") != identity
+        or result.get("sample_fingerprint") != fingerprint(sample)
+        for sample, result in outcomes
+    )):
+        raise ValueError("Optimizer update requires rollouts graded under the active reward contract")
+
     microbatch_tokens = args.microbatch_tokens
     if microbatch_tokens is None and settings_path.exists():
         microbatch_tokens = read_json(settings_path)["microbatch_tokens"]
-    bind_manifest(settings_path, {
-        "groups": args.update_groups, "learning_rate": args.learning_rate,
-        "kl_beta": args.kl_beta, "microbatch_tokens": microbatch_tokens,
-    })
+    # A historical export may omit its settings. Leave its provenance intact.
+    if settings_path.exists() or not final_path.exists():
+        bind_manifest(settings_path, {
+            "groups": args.update_groups, "learning_rate": args.learning_rate,
+            "kl_beta": args.kl_beta, "microbatch_tokens": microbatch_tokens,
+        })
     if final_path.exists():
         print(final_path.read_text(), flush=True)
         return
-    if step_path.exists():
-        checkpoint = read_json(step_path)
+    if checkpoint is not None:
         client = await service.create_training_client_from_state_with_optimizer(checkpoint["state_path"])
     else:
         chosen = outcomes[:args.update_groups * args.group_size]
@@ -344,7 +460,7 @@ async def update(args, service, parent, reference, outcomes):
         state = await client.save_state("p5js-grpo-step-1")
         checkpoint = {"step": 1, "state_path": state.path, "parent": parent,
                       "optimized_completions": sum(len(batch) for batch in batches),
-                      "optimizer_metrics": optim.metrics}
+                      "optimizer_metrics": optim.metrics, "reward_fingerprint": identity}
         atomic_json(step_path, checkpoint)
     sampler = await client.save_weights_for_sampler("p5js-grpo-step-1")
     final = {**checkpoint, "sampler_path": sampler.path}
@@ -359,19 +475,41 @@ async def run(args):
     prompts_data = args.prompts.read_bytes()
     rows = load_prompts(prompts_data, args.groups)
     with run_lock(args.run_dir):
-        bind_manifest(args.run_dir / "manifest.json", {
-            "parent": parent, "sft_manifest": manifest, "image": args.image,
+        packages = {name: version(name) for name in ("tinker", "tinker-cookbook", "tml-renderers")}
+        legacy_image = bind_sampling_manifest(args.run_dir / "manifest.json", {
+            "parent": parent, "sft_manifest": manifest,
             "prompts_sha256": sha256(prompts_data).hexdigest(),
             "groups": args.groups, "group_size": args.group_size, "seed": args.seed,
             "model": POLICY_MODEL, "renderer": POLICY_RENDERER, "effort": POLICY_EFFORT,
             "temperature": POLICY_TEMPERATURE, "max_tokens": POLICY_MAX_TOKENS,
-            "judge_prompt_sha256": sha256(CODE_JUDGE_PROMPT.encode()).hexdigest(),
-            "judge_attempts": [list(attempt) for attempt in JUDGE_ATTEMPTS],
-            "packages": {name: version(name) for name in ("tinker", "tinker-cookbook", "tml-renderers")},
+            "tokenizer": POLICY_TOKENIZER, "policy_suffix_sha256": sha256(POLICY_SUFFIX.encode()).hexdigest(),
+            "packages": packages,
         })
+        committed = committed_update(args.run_dir)
+        if committed and "reward_fingerprint" not in committed[1] and legacy_image is None:
+            raise ValueError("Committed optimizer update is missing its reward fingerprint")
+        # Historical commits predate reward fingerprints. Keep their grades and summary intact.
+        renderer = contract = identity = None
+        if not committed or "reward_fingerprint" in committed[1]:
+            renderer = make_policy_renderer()
+            contract = reward_contract(args.image, renderer, packages)
+            identity = fingerprint(contract)
+        if committed:
+            path, checkpoint = committed
+            validate_committed_update(checkpoint, identity)
+            if args.no_update:
+                print(path.read_text(), flush=True)
+                return
+            if path.name == "final.json":
+                await update(args, None, parent, None, None, identity)
+                return
+            load_dotenv(".env")
+            await update(args, tinker.ServiceClient(), parent, None, None, identity)
+            return
+
+        activate_reward_contract(args.run_dir, contract)
         load_dotenv(".env")
         service = tinker.ServiceClient()
-        renderer = make_policy_renderer()
         reference = await service.create_sampling_client(model_path=parent["sampler_path"])
         render_gate = asyncio.Semaphore(args.render_concurrency)
 
@@ -382,9 +520,9 @@ async def run(args):
         factory = await P5EnvFactory.create(
             service, render, policy_renderer=renderer, judge_concurrency=args.concurrency,
         )
-        outcomes = await collect(args, factory, reference, rows)
+        outcomes = await collect(args, factory, reference, rows, contract, legacy_image)
         if not args.no_update:
-            await update(args, service, parent, reference, outcomes)
+            await update(args, service, parent, reference, outcomes, identity)
 
 
 def main():

@@ -646,16 +646,61 @@ class TinkerAPITests(unittest.TestCase):
                     train(args, data, {**manifest, "loss_policy": "assistant-only"})
                 service.create_training_client_from_state_with_optimizer.assert_not_called()
                 (output / "final.json").unlink()  # Simulate interruption before final export.
+                metrics_path = output / "metrics.jsonl"
+                committed_metrics = metrics_path.read_bytes()
+                metrics_path.write_bytes(committed_metrics + b'{"step": 2, "uncommitted": true}\n'
+                                         b'{"step": 3, "detail": "\xe2\x82')
                 train(args, data, dict(manifest))
                 service.create_training_client_from_state_with_optimizer.assert_called_once_with("tinker://run/weights/state")
                 self.assertEqual(client.optim_step.call_count, 2)
                 second_input = client.forward_backward.call_args.args[0][0].model_input
                 self.assertNotEqual(first_input, second_input)
                 self.assertEqual(json.loads((output / "checkpoint-000002.json").read_text())["step"], 2)
+                self.assertTrue(metrics_path.read_bytes().startswith(committed_metrics))
+                self.assertEqual([row["step"] for row in map(json.loads, metrics_path.read_text().splitlines())],
+                                 [1, 2])
+                self.assertNotIn("uncommitted", metrics_path.read_text())
                 args.learning_rate *= 2
                 with self.assertRaisesRegex(ValueError, "configuration does not match"):
                     train(args, data, dict(manifest))
                 self.assertEqual(client.optim_step.call_count, 2)
+
+    def test_retry_before_first_checkpoint_replays_from_step_zero(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        import tinker
+        from training.sft import MODEL_ID, parser, train
+
+        datum = tinker.Datum(model_input=tinker.ModelInput.from_ints([1, 2]),
+            loss_fn_inputs={"target_tokens": tinker.TensorData(data=[1, 2], dtype="int64", shape=[2]),
+                            "weights": tinker.TensorData(data=[0., 1.], dtype="float32", shape=[2])})
+        manifest = {"dataset_sha256": "dataset", "api_doc_sha256": "docs",
+                    "conversion": CONVERSION, "input_mode": INPUT_MODE, "loss_policy": LOSS_POLICY}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp)
+            args = parser().parse_args(["--dataset", "accepted.jsonl", "--output-dir", temp])
+            client = MagicMock()
+            client.forward_backward.return_value.result.return_value = SimpleNamespace(metrics={"loss": 1.0})
+            state = client.save_state.return_value.result
+            state.side_effect = RuntimeError("interrupted")
+            client.save_weights_for_sampler.return_value.result.return_value = SimpleNamespace(path="tinker://sampler")
+            service = self.mock_service(client, MODEL_ID)
+            with patch("tinker.ServiceClient", return_value=service), contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaisesRegex(RuntimeError, "interrupted"):
+                    train(args, [datum], dict(manifest))
+                metrics = output / "metrics.jsonl"
+                self.assertEqual({path.name for path in output.iterdir()},
+                                 {".run.lock", "training-manifest.json", "metrics.jsonl"})
+                with metrics.open("ab") as stream:
+                    stream.write(b'{"step":')
+                state.side_effect = None
+                state.return_value = SimpleNamespace(path="tinker://state")
+                train(args, [datum], dict(manifest))
+                self.assertEqual(service.create_lora_training_client.call_count, 2)
+                service.create_training_client_from_state_with_optimizer.assert_not_called()
+                self.assertEqual([json.loads(line)["step"] for line in metrics.read_text().splitlines()], [1])
 
     def test_legacy_resume_survives_manifest_upgrade_and_finalizes_at_last_step(self):
         import contextlib

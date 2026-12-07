@@ -12,7 +12,9 @@ import os
 from pathlib import Path
 import re
 
+from training.process_lock import directory_lock
 from evaluation.compare_hpsv3 import compare
+from evaluation.comparison_inputs import check_result_prompt, comparison_inputs
 from training.hpsv3 import (DEFAULT_MODEL, REWARD_VERSION, DEFAULT_LOWER,
                             DEFAULT_UPPER, DEFAULT_MINIMUM, normalized_reward)
 
@@ -28,10 +30,11 @@ def prepare_images(runs: dict[str, Path]) -> list[dict]:
     """Validate the entire batch before any GPU model is loaded."""
     rows = []
     configuration = None
+    summaries, prompts = comparison_inputs(runs)
     for name, run in runs.items():
         if not re.fullmatch(r'[A-Za-z0-9_-]+', name):
             raise ValueError('Run names may contain letters, digits, underscores and hyphens')
-        summary = json.loads((run / 'summary.json').read_text())
+        summary = summaries[name]
         if summary['status'] != 'success' or summary.get('sample_errors'):
             raise ValueError(f'Generation must complete without sample errors before scoring: {name}')
         settings = {key: summary.get(key) for key in
@@ -43,6 +46,7 @@ def prepare_images(runs: dict[str, Path]) -> list[dict]:
             for epoch in range(1, summary['epochs'] + 1):
                 directory = run / 'artifacts' / f'{prompt_id}-{epoch}'
                 result = json.loads((directory / 'result.json').read_text())
+                check_result_prompt(prompts, prompt_id, result)
                 valid = bool(result['scores']['render_valid'])
                 image = directory / 'image.png'
                 if valid:
@@ -61,11 +65,8 @@ def prepare_images(runs: dict[str, Path]) -> list[dict]:
 def score_runs(runs: dict[str, Path], output: Path, model_id: str, load_model) -> dict:
     rows = prepare_images(runs)
     output.mkdir(parents=True, exist_ok=True)
-    lock = output / '.hpsv3-score.lock'
-    fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    model = None
-    try:
-        os.write(fd, str(os.getpid()).encode())
+    with directory_lock(output / '.hpsv3-score.lock', 'HPSv3 scoring'):
+        model = None
         completed = reused = 0
         for row in rows:
             result = row['result']
@@ -112,10 +113,6 @@ def score_runs(runs: dict[str, Path], output: Path, model_id: str, load_model) -
         write_json(output / 'scoring-status.json', {'phase': 'complete', 'completed': completed,
                    'total': len(rows), 'reused': reused, 'model': model_id})
         return comparison
-    finally:
-        del model
-        os.close(fd)
-        lock.unlink(missing_ok=True)
 
 
 def main():

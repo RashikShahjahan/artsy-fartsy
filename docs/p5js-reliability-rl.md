@@ -68,7 +68,9 @@ A repair policy is a separate follow-up if interactive use becomes a goal. Give 
 
 ## Using the environment
 
-Run from `~/artsy-fartsy` on rashik-dev with the benchmark's native Inkling environment (Tinker 0.40.1, Cookbook 0.7.1, TML renderers 0.5.0 and Pillow 11.3.0). The default project environment has an older Cookbook. The worker must have the pinned benchmark image available locally. Build the verifier overlay once and share the immutable image ID across workers.
+Install the benchmark's Python 3.12 environment from the repository root with `uv sync --locked --project training/inkling`. Run `make test-inkling` for the offline renderer and reward checks. The profile pins Tinker 0.40.1, Cookbook 0.7.1, TML renderers 0.5.0 and Pillow 11.3.0 independently of the core environment.
+
+For an experiment, run from `~/artsy-fartsy` on rashik-dev and activate the environment with `source training/inkling/.venv/bin/activate`. The worker must have the pinned benchmark image available locally. Build the verifier overlay once and share the immutable image ID across workers.
 
 ```python
 from functools import partial
@@ -101,6 +103,8 @@ python -m training.p5js_grpo \
 ```
 
 The run directory stores sampled token IDs, behavior log probabilities, actual stop reasons, rendering artifacts, and terminal grades. Retry with the same settings to fill pending episodes from the saved samples. After reviewing `summary.json`, rerun the command with `--no-update` removed to reuse the completed rollouts and apply one optimizer step. Add `--update-groups N` to restrict the update to the first N complete groups in input order. The default is to use all groups. The update requires at least one selected group with a nonzero task advantage on sampled tokens.
+
+Before an optimizer update, changing the judge or reward cutoff regrades the saved samples and rebuilds the summary. Compatible frames can be reused. The run records these settings in `reward-contract.json`. Once an optimizer update is committed, use a new run directory to train with a different reward.
 
 By default, the trainer sends all selected completions with sampled tokens in one backward pass. Set `--microbatch-tokens N` to cap input tokens per pass and accumulate gradients across passes before the single optimizer step. An existing update keeps its saved cap or full-batch setting when the flag is omitted. The trainer writes the new state and sampler paths to `final.json`.
 

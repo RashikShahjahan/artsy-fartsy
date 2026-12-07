@@ -14,6 +14,7 @@ from .dataset_client import supports_image_input
 from .dataset_specs import compact_json, sha256, validate_specs
 from .agent_contract import SFT_MAX_TURNS
 from .config import MAX_RESPONSE_TOKENS
+from training.process_lock import directory_lock
 from .tool_dataset import candidate as _candidate, FORMAT
 
 DATASET_VERSION = "artsy-dataset-v8-drawing-tools"
@@ -111,13 +112,8 @@ async def generate_dataset(options: dict[str, Any]) -> dict[str, Any]:
     if type(candidates) is not int or candidates < 1: raise ValueError("candidates must be a positive integer")
     if max_tokens is not None and (type(max_tokens) is not int or max_tokens < 1): raise ValueError("maxTokens must be positive when supplied")
     output.mkdir(parents=True, exist_ok=True)
-    lock_path = output / ".generation.lock"
-    try:
-        fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        raise RuntimeError(f"Dataset is locked: {lock_path}. If the previous process died, verify it is stopped before removing the lock.") from None
-    try:
-        os.write(fd, compact_json({"pid": os.getpid(), "started": __import__("datetime").datetime.now(__import__("datetime").timezone.utc).isoformat().replace("+00:00", "Z")}).encode())
+    with (directory_lock(output / ".generation.lock", "Dataset"),
+          directory_lock(output / ".prompt-generation.lock", "Prompt generation")):
         root = Path(__file__).resolve().parent.parent
         api_doc = api_documentation()
         runtime_hashes = {name: sha256((root / "runtime" / name).read_bytes()) for name in ("requirements.txt",)}
@@ -151,7 +147,7 @@ async def generate_dataset(options: dict[str, Any]) -> dict[str, Any]:
                 else:
                     raise ValueError("Dataset configuration changed; use a new output directory")
         else: _write_json(manifest_path, manifest)
-        (output / "prompts.jsonl").write_text("".join(compact_json(s) + "\n" for s in specs), encoding="utf-8")
+        _write_jsonl_atomic(output / "prompts.jsonl", specs)
         records_path = output / "records"; records_path.mkdir(parents=True, exist_ok=True)
         records: list[dict[str, Any]] = []
 
@@ -230,7 +226,3 @@ async def generate_dataset(options: dict[str, Any]) -> dict[str, Any]:
             "acceptanceRate": sum(r["status"] == "accepted" for r in records) / count if count else float("nan")}
         _write_json(output / "summary.json", summary)
         return summary
-    finally:
-        os.close(fd)
-        try: lock_path.unlink()
-        except FileNotFoundError: pass

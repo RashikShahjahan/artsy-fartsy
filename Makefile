@@ -1,8 +1,10 @@
 PYTHON ?= .venv/bin/python
 EVAL_PYTHON ?= $(if $(wildcard .eval-venv/bin/python),.eval-venv/bin/python,$(PYTHON))
+INKLING_PYTHON ?= training/inkling/.venv/bin/python
 ARGS ?=
 
 .PHONY: client client-build client-check client-tts-setup ui tts-setup serve render draw eval eval-base agent-image dataset rlvr rlhf grpo test test-ui test-eval test-js requirements-sync requirements-check syntax check test-all
+.PHONY: test-inkling
 client:
 	npm --prefix client run dev -- $(ARGS)
 
@@ -67,6 +69,11 @@ test-ui:
 test-js:
 	node --test ui/test_*.cjs
 
+test-inkling:
+	HF_HUB_OFFLINE=1 $(INKLING_PYTHON) -c 'from training.p5js_cookbook import make_policy_renderer; make_policy_renderer()'
+	HF_HUB_OFFLINE=1 $(INKLING_PYTHON) -m unittest tests.test_grpo_mini.MiniHarnessTests.test_inkling_rollout_uses_native_rgb_and_effort_zero -v
+	HF_HUB_OFFLINE=1 $(INKLING_PYTHON) -m unittest discover -s tests -p 'test_p5js*.py' -v
+
 requirements-sync:
 	$(PYTHON) scripts/sync_requirements.py
 
@@ -74,7 +81,7 @@ requirements-check:
 	$(PYTHON) scripts/sync_requirements.py --check
 
 syntax:
-	$(PYTHON) -m compileall -q drawing inference evaluation runtime training ui client/backend tests scripts
+	$(PYTHON) -m compileall -q -x '/\.venv/' drawing inference evaluation runtime training ui client/backend tests scripts
 	@for file in ui/*.js ui/*.cjs; do node --check "$$file" || exit; done
 
 check: requirements-check syntax test test-ui test-eval test-js

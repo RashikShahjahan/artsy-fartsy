@@ -89,8 +89,8 @@ class HPSv3CLITests(unittest.TestCase):
         from evaluation.evaluate import main
         import os
         import sys
-        args = ['evaluate', '--dataset', 'datasets/parti-prompts/evaluation/prompts.jsonl',
-                '--hpsv3-url', 'http://score', '--hpsv3-model', 'pinned', '--dry-run']
+        args = ['evaluate', '--limit', '1', '--hpsv3-url', 'http://score',
+                '--hpsv3-model', 'pinned', '--dry-run']
         output = io.StringIO()
         with patch.object(sys, 'argv', args), patch.dict(os.environ, {
                 'ARTSY_CORRECTNESS_JUDGE_MODEL': 'old-judge',

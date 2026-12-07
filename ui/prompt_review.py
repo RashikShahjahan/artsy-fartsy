@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from evaluation.benchmark import suite, ROOT, write_json
 from drawing.eval_specs import load_specs
+from ui.review_assets import read_asset
 
 PAGE = (Path(__file__).with_name('templates') / 'prompt-review.html').read_text(encoding='utf-8')
 
@@ -44,12 +45,13 @@ def merge_review(value, previous, manifest, all_items, visible_items, scope):
 
 def prompt_suite(path):
     path = path.resolve()
-    items = load_specs(path)
+    raw = path.read_bytes()
+    items = load_specs(path, raw=raw)
     for item in items:
         item.setdefault('benchmarkSlice', item.get('safetyCategory', 'harmful_image')
                         if item.get('kind') == 'refusal' else 'drawing')
         item['benchmarkSource'] = str(path)
-    return {'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}, items
+    return {'sha256': hashlib.sha256(raw).hexdigest()}, items
 
 
 def make_handler(prompts=None, output=None, include_drawings=True, port=4173, *,
@@ -93,15 +95,10 @@ def make_handler(prompts=None, output=None, include_drawings=True, port=4173, *,
         def respond(self,code,body,kind='application/json'):
             self.send_response(code);self.send_header('Content-Type',kind+'; charset=utf-8');self.end_headers();self.wfile.write(body.encode())
         def do_GET(self):
-            assets = {
-                '/assets/prompt-review.js': ('prompt-review.js', 'application/javascript'),
-                '/assets/dom.js': ('dom.js', 'application/javascript'),
-                '/assets/review.css': ('review.css', 'text/css'),
-                '/assets/style.css': ('style.css', 'text/css'),
-            }
-            if self.path in assets:
-                filename, mime = assets[self.path]
-                return self.respond(200, Path(__file__).with_name(filename).read_text(encoding='utf-8'), mime)
+            asset = read_asset('review', self.path)
+            if asset is not None:
+                data, mime = asset
+                return self.respond(200, data.decode('utf-8'), mime)
             if self.path != '/':
                 return self.respond(404, '{}')
             review = json.loads(output.read_text()) if output.exists() else {}

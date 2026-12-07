@@ -71,16 +71,11 @@ sudo apt-get install build-essential pkg-config libcairo2-dev fonts-dejavu-core
 
 ## Draw and review in the UI
 
-Launch the consumer app with **`make client`**, then open
-http://127.0.0.1:3000. This starts Next.js, the dedicated consumer API, and the
-native inference bridge together; Ctrl-C stops the services it started. Frontend
-dependencies are installed automatically if missing. The client has its own
-worker and `episodes/client/` storage, with no dependency on the internal UI or
-its server. Start Docker before generating drawings. For browsing without
-inference, use `make client ARGS="--no-inference"`. See
-[`client/README.md`](client/README.md) for configuration, production startup,
-and optional voice setup. `make client-check` checks both frontend and consumer
-backend; `make client-build` builds the frontend.
+Install the frontend dependencies with `npm --prefix client ci` and configure
+the Vercel project environment using the [consumer app setup](client/README.md).
+Run **`make client`** to start Next.js, then open [the consumer app](http://127.0.0.1:3000).
+Generation uses Vercel Workflow and Sandbox. `make client-check` runs the
+frontend and Python checks, and `make client-build` builds the frontend.
 
 Internal tools remain independently available through `make ui`, with Studio
 at http://127.0.0.1:4173/studio.
@@ -246,6 +241,12 @@ make eval ARGS="--report-only --output eval-results/base"
 Use a fresh output directory for each evaluation. The first run builds the Docker
 image. `--dataset PATH` selects custom JSONL prompts with `id`, `prompt`, and
 `seed`; `--epochs 3` repeats each prompt three times.
+
+Each run writes its selected prompts and settings to `run-plan.json` before
+generation. To resume an interrupted run from its Inspect logs, run
+`python -m evaluation.resume_eval --output RUN` in the evaluation environment.
+Both resume and `--report-only` use the saved prompt rows, even if the source
+dataset later changes or moves.
 
 Evaluation and checkpoint comparisons use these defaults from
 [`evaluation/harness.py`](evaluation/harness.py):

@@ -7,9 +7,11 @@ import math
 from pathlib import Path
 from statistics import mean
 
+from evaluation.comparison_inputs import check_result_prompt, comparison_inputs
+
 
 def compare(runs: dict[str, Path], output: Path, *, score_records: Path | None = None) -> dict:
-    summaries = {name: json.loads((path / 'summary.json').read_text()) for name, path in runs.items()}
+    summaries, prompts = comparison_inputs(runs)
     first = dict(next(iter(summaries.values())))
     if score_records is not None:
         first['hpsv3_model'] = None
@@ -29,6 +31,7 @@ def compare(runs: dict[str, Path], output: Path, *, score_records: Path | None =
         for prompt_id in first['ids']:
             for epoch in range(1, first['epochs'] + 1):
                 result = json.loads((path / 'artifacts' / f'{prompt_id}-{epoch}' / 'result.json').read_text())
+                check_result_prompt(prompts, prompt_id, result)
                 if score_records is not None:
                     saved = json.loads((score_records / name / f'{prompt_id}-{epoch}.json').read_text())
                     if saved['prompt'] != result['prompt'] or saved.get('imageHash') != result.get('imageHash'):
@@ -70,6 +73,9 @@ def compare(runs: dict[str, Path], output: Path, *, score_records: Path | None =
               'runs': {name: str(path.resolve()) for name, path in runs.items()},
               'models': aggregate, 'matched_image_pairs': pairs,
               'interpretation': 'Descriptive checkpoint comparison. Raw means exclude missing images; normalized means include delivery failures as zero. Pairwise wins compare only matched delivered images. No training-seed replication.'}
+    if any(summary.get('dataset_sha256') for summary in summaries.values()):
+        result['source_dataset_sha256'] = {name: summary.get('dataset_sha256')
+                                           for name, summary in summaries.items()}
     output.mkdir(parents=True, exist_ok=True)
     (output / 'comparison.json').write_text(json.dumps(result, indent=2) + '\n')
     with (output / 'scores.csv').open('w') as stream:

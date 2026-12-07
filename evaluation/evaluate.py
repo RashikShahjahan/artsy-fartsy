@@ -11,11 +11,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from inspect_ai import eval
-from inspect_ai.log import read_eval_log
+from inspect_ai.log import RecoveryNotAvailable, read_eval_log, recover_eval_log
 from inspect_ai.model import GenerateConfig, get_model
 
 from .harness import (BASE_MODEL, DEFAULT_MAX_TOKENS, DEFAULT_TOKEN_LIMIT, DEFAULT_TIME_LIMIT, DEFAULT_MAX_TURNS, LIMITS, ROOT, check_native_bridge, drawing_task,
-                      load_specs, model_from_env, model_url)
+                      inspect_model_name, load_specs, model_from_env, model_url)
+from .run_plan import (JUDGE_SETTINGS, TASK_SETTINGS, atomic_json, dataset_digest, execution_only_settings, latest_log_paths,
+                       legacy_specs, load_run_plan, persisted_logs, publish_run_plan, run_lock,
+                       summary_settings, verify_summary)
 from .suite import dataset_path
 
 
@@ -272,29 +275,41 @@ def main() -> int:
     parser.add_argument("--hpsv3-model", help="Exact pinned model ID returned by the service /health endpoint")
     parser.add_argument("--dry-run", action="store_true", help="Validate specs and show the plan without Docker or model requests")
     parser.add_argument("--report-only", action="store_true",
-                        help="Rebuild summary metrics from a completed output directory without rerunning samples")
+                        help="Rebuild the saved run report without running samples")
     args = parser.parse_args()
+    if args.report_only and args.dry_run:
+        parser.error("--report-only and --dry-run are mutually exclusive")
+    if args.report_only:
+        try:
+            return report_only(args.output.resolve())
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
     if bool(args.hpsv3_url) != bool(args.hpsv3_model):
         parser.error("--hpsv3-url and --hpsv3-model must be provided together")
     if args.execution_only and args.hpsv3_url:
         parser.error("--execution-only cannot be combined with HPSv3 scoring")
-    if args.report_only and args.dry_run:
-        parser.error("--report-only and --dry-run are mutually exclusive")
     if args.execution_only or args.hpsv3_url:
         args.correctness_judge_model = None
         args.safety_judge_model = None
         args.code_safety_judge_model = None
     else:
         args.code_safety_judge_model = args.code_safety_judge_model or args.safety_judge_model
-    if not args.report_only:
-        for role, model in (("correctness", args.correctness_judge_model), ("safety", args.safety_judge_model),
-                            ("code safety", args.code_safety_judge_model)):
-            if model and model.removeprefix("openai/") == args.model:
-                parser.error(f"select an independent {role} judge rather than the model under evaluation")
+    for role, model in (("correctness", args.correctness_judge_model), ("safety", args.safety_judge_model),
+                        ("code safety", args.code_safety_judge_model)):
+        if model and model.removeprefix("openai/") == args.model:
+            parser.error(f"select an independent {role} judge rather than the model under evaluation")
     args.dataset = args.dataset or dataset_path()
     specs = load_specs(args.dataset)
     selected = specs[:args.limit] if args.limit else specs
+    judge_urls = {}
+    for role in ("correctness", "safety", "code_safety"):
+        if getattr(args, f"{role}_judge_model"):
+            prefix = f"ARTSY_{role.upper()}_JUDGE"
+            judge_urls[role] = os.getenv(f"{prefix}_URL") or (
+                os.getenv("ARTSY_SAFETY_JUDGE_URL") if role == "code_safety" else None)
     plan = {"model": args.model, "harness": args.harness, "base_url": model_url(),
+            "native_model_path": os.getenv("ARTSY_TINKER_MODEL_PATH") or None,
+            "judge_urls": judge_urls, "temperature": 0.0,
             "dataset": str(args.dataset.resolve()), "samples": len(selected), "epochs": args.epochs,
             "max_connections": args.max_connections, "max_samples": args.max_samples,
             "max_sandboxes": args.max_sandboxes or args.max_samples,
@@ -302,6 +317,7 @@ def main() -> int:
             "time_limit": args.time_limit,
             "max_turns": args.max_turns,
             "token_limit_type": args.token_limit_type if args.token_limit is not None else None,
+            "task_token_limit_type": args.token_limit_type,
             "environment_limits": {**LIMITS, "maxCalls": None,
                                    "episodeMs": args.time_limit * 1000 if args.time_limit else None},
             "correctness_judge_model": args.correctness_judge_model,
@@ -321,83 +337,191 @@ def main() -> int:
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
-    if args.report_only:
-        summary_path = args.output / "summary.json"
-        if not summary_path.is_file():
-            parser.error(f"No existing summary at {summary_path}; pass a completed --output directory")
-        summary = json.loads(summary_path.read_text(encoding="utf-8"))
-        if (summary.get("dataset") != plan["dataset"] or summary.get("epochs") != args.epochs
-                or summary.get("ids") != plan["ids"]):
-            parser.error("Reporting configuration differs from the saved run; use its dataset, limit, and epochs")
-        apply_reporting(summary, selected, args.output / "artifacts", args.epochs)
-        summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
-        print(f"Updated report: {summary_path.resolve()}")
-        print_kind_report(summary)
-        return 0 if summary.get("status") == "success" else 1
     if not args.execution_only and not args.hpsv3_url and not (args.correctness_judge_model and args.safety_judge_model):
         parser.error("Full evaluation requires both --correctness-judge-model and --safety-judge-model "
                      "(or the corresponding ARTSY_*_JUDGE_MODEL variables); use --execution-only for render tests")
-    check_native_bridge(args.model)
+    sampler_path = check_native_bridge(args.model, base_url=plan["base_url"],
+                                       model_path=plan["native_model_path"])
+    if args.model.startswith("artsy/") and sampler_path is not None:
+        plan["sampler_path"] = sampler_path
     if args.hpsv3_url:
-        import httpx
-        response = httpx.get(args.hpsv3_url.rstrip("/") + "/health", timeout=10)
-        response.raise_for_status()
-        health = response.json()
-        if health.get("model") != args.hpsv3_model:
-            parser.error("HPSv3 service weights differ from --hpsv3-model")
-        plan["hpsv3_service"] = health
-    args.output.mkdir(parents=True, exist_ok=False)
+        try:
+            plan["hpsv3_service"] = check_hpsv3_service(plan)
+        except ValueError as error:
+            parser.error(str(error))
+    output = args.output.resolve()
+    output.mkdir(parents=True, exist_ok=False)
+    with run_lock(output):
+        plan = publish_run_plan(output, plan, selected)
+        logs = run_evaluation(output, plan)
+        summary = summarize_logs(summary_settings(plan), logs)
+        apply_reporting(summary, selected, output / "artifacts", args.epochs)
+        atomic_json(output / "summary.json", summary)
+    print(f"Results: {output / 'summary.json'}")
+    print_kind_report(summary)
+    return 0 if summary["status"] == "success" else 1
 
+
+def check_hpsv3_service(plan: dict) -> dict:
+    import httpx
+
+    response = httpx.get(plan["hpsv3_url"].rstrip("/") + "/health", timeout=10)
+    response.raise_for_status()
+    health = response.json()
+    if health.get("model") != plan["hpsv3_model"]:
+        raise ValueError("HPSv3 service weights differ from the pinned model")
+    return health
+
+
+def judge_api_key(plan: dict, role: str) -> str:
+    from drawing.dataset_client import endpoint_api_key
+
+    url = plan["judge_urls"][role]
+    key = os.getenv(f"ARTSY_{role.upper()}_JUDGE_API_KEY")
+    if not key and role == "code_safety" and url == plan["judge_urls"].get("safety"):
+        key = os.getenv("ARTSY_SAFETY_JUDGE_API_KEY")
+    return endpoint_api_key(url, key) or "local-no-auth"
+
+
+def run_evaluation(output: Path, plan: dict):
     # Inspect records each role and its model calls in the evaluation log.
     roles = {}
-    for role, model in (("correctness", args.correctness_judge_model), ("safety", args.safety_judge_model),
-                        ("code_safety", args.code_safety_judge_model)):
+    for role, url in plan["judge_urls"].items():
+        model = plan[f"{role}_judge_model"]
         if not model:
             continue
-        prefix = f"ARTSY_{role.upper()}_JUDGE"
-        fallback = "ARTSY_SAFETY_JUDGE" if role == "code_safety" else prefix
-        url = os.getenv(f"{prefix}_URL") or os.getenv(f"{fallback}_URL")
-        key = os.getenv(f"{prefix}_API_KEY")
-        if not key and url == os.getenv(f"{fallback}_URL"):
-            key = os.getenv(f"{fallback}_API_KEY")
         if url:
-            from drawing.dataset_client import endpoint_api_key, TINKER_MODEL_URL
+            from drawing.dataset_client import TINKER_MODEL_URL
             tinker_endpoint = url.rstrip("/") == TINKER_MODEL_URL
             roles[f"{role}_grader"] = get_model(
                 ("openai-api/tinker/" if tinker_endpoint else "openai/") + model.removeprefix("openai/"),
-                base_url=url, api_key=endpoint_api_key(url, key) or "local-no-auth",
+                base_url=url, api_key=judge_api_key(plan, role),
                 config=GenerateConfig(reasoning_effort="low", extra_body={"separate_reasoning": True})
                        if tinker_endpoint else GenerateConfig(),
                 responses_api=False, **({"stream": False} if tinker_endpoint else {}))
         else:
             roles[f"{role}_grader"] = get_model(model)
+    settings = log_task_settings(plan)
+    log_dir = output / "logs"
     logs = eval(
-        drawing_task(selected, str(args.output / "artifacts"), args.correctness_judge_model,
-                     args.safety_judge_model, args.code_safety_judge_model,
-                     hpsv3_url=args.hpsv3_url, hpsv3_model=args.hpsv3_model,
-                     max_connections=args.max_connections, max_tokens=args.max_tokens,
-                     token_limit=args.token_limit, token_limit_type=args.token_limit_type,
-                     time_limit=args.time_limit, max_turns=args.max_turns, harness=args.harness),
-        model=model_from_env(args.model, timeout=args.time_limit), model_roles=roles,
-        log_dir=str(args.output / "logs"), epochs=args.epochs, max_samples=args.max_samples,
-        max_sandboxes=args.max_sandboxes or args.max_samples,
+        drawing_task(artifacts=str(output / "artifacts"), **settings),
+        model=model_from_env(plan["model"], timeout=plan["time_limit"], base_url=plan["base_url"]),
+        model_roles=roles, log_dir=str(log_dir), epochs=plan["epochs"],
+        max_samples=plan["max_samples"], max_sandboxes=plan["max_sandboxes"],
+        max_connections=plan["max_connections"],
     )
-    # Interrupted runs can return headers or partial samples; complete logs need no I/O.
     if not logs:
-        logs = [read_eval_log(str(path)) for path in sorted((args.output / "logs").glob("*.eval"))]
-    logs = [_recover_log(log, len(selected) * args.epochs) for log in logs]
-    result_cache = {}
+        logs = read_saved_logs(persisted_logs(log_dir), plan)
+    return logs
+
+
+def summarize_logs(settings: dict, logs) -> dict:
+    expected = len(settings["ids"]) * settings["epochs"]
+    logs = [_recover_log(log, expected) for log in logs]
     samples = [sample for log in logs for sample in (log.samples or [])]
     errors = sum(sample.error is not None for sample in samples)
-    summary = {**plan, "completed_samples": len(samples), "sample_errors": errors,
-               "logs": [log.location for log in logs],
-               "results": [log.results.model_dump(mode="json") if log.results else None for log in logs],
-               "usage": [log.stats.model_dump(mode="json") for log in logs],
-               "status": "success" if logs and all(log.status == "success" for log in logs)
-                   and not errors and len(samples) == len(selected) * args.epochs else "incomplete"}
-    apply_reporting(summary, selected, args.output / "artifacts", args.epochs, result_cache)
-    (args.output / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    print(f"Results: {args.output.resolve() / 'summary.json'}")
+    return {**settings, "completed_samples": len(samples), "sample_errors": errors,
+            "logs": [log.location for log in logs],
+            "results": [log.results.model_dump(mode="json") if log.results else None for log in logs],
+            "usage": [log.stats.model_dump(mode="json") for log in logs],
+            "status": "success" if logs and all(log.status == "success" for log in logs)
+                and not errors and len(samples) == expected else "incomplete"}
+
+
+def log_task_settings(plan: dict, *, execution_only: bool = False) -> dict:
+    settings = execution_only_settings(plan) if execution_only else plan
+    return {**{key: settings[key] for key in TASK_SETTINGS}, "specs": plan["specs"],
+            "token_limit_type": plan["task_token_limit_type"], "model_base_url": plan["base_url"]}
+
+
+def verify_log(plan: dict, log) -> bool:
+    """Validate the log belongs to the plan, allowing an execution-only retry."""
+    args = {**log.eval.task_args, **(log.eval.task_args_passed or {})}
+    execution_only = all((args or {}).get(key) is None for key in JUDGE_SETTINGS)
+    expected = log_task_settings(plan, execution_only=execution_only)
+    if (not args or any(args.get(key) != value for key, value in expected.items())
+            or log.eval.task.rsplit("/", 1)[-1] != "drawing_task"
+            or log.eval.model != inspect_model_name(plan["model"], plan["base_url"])
+            or log.eval.metadata.get("dataset_sha256") != plan["dataset_sha256"]
+            or log.eval.model_base_url != plan["base_url"]
+            or log.eval.config.epochs != plan["epochs"]):
+        raise ValueError(f"Inspect log differs from the saved evaluation plan: {log.location}")
+    expected_ids = set(plan["ids"])
+    seen = set()
+    for sample in log.samples or []:
+        key = (sample.id, sample.epoch)
+        if sample.id not in expected_ids or not 1 <= sample.epoch <= plan["epochs"] or key in seen:
+            raise ValueError(f"Unexpected sample {key} in Inspect log: {log.location}")
+        seen.add(key)
+    return execution_only
+
+
+def read_saved_logs(paths, plan: dict | None):
+    logs = []
+    if plan is not None and len(paths) > 1:
+        raise ValueError("More than one Inspect log found for the same evaluation attempt")
+    for path in paths:
+        log = read_eval_log(str(path))
+        if plan is not None:
+            verify_log(plan, log)
+        if log.status == "started":
+            try:
+                log = recover_eval_log(str(path), cleanup=False)
+            except RecoveryNotAvailable:
+                pass
+            if plan is not None:
+                verify_log(plan, log)
+        logs.append(log)
+    return logs
+
+
+def recovered_summary(plan: dict, logs) -> dict:
+    settings = summary_settings(plan)
+    if logs and verify_log(plan, logs[0]) and settings["mode"] != "execution-only":
+        settings = execution_only_settings(settings)
+    return summarize_logs(settings, logs)
+
+
+def legacy_specs_from_logs(summary: dict, logs) -> list[dict]:
+    for log in logs:
+        recorded = getattr(log.eval, "task_args_passed", None) or getattr(log.eval, "task_args", {})
+        specs = recorded.get("specs")
+        if specs is None:
+            continue
+        if [row["id"] for row in specs] != summary["ids"]:
+            raise ValueError(f"Inspect log prompt IDs differ from the evaluation summary: {log.location}")
+        digest = (getattr(log.eval, "metadata", None) or {}).get("dataset_sha256")
+        if digest and digest != dataset_digest(specs):
+            raise ValueError(f"Inspect log specs differ from their saved fingerprint: {log.location}")
+        return specs
+    return legacy_specs(summary)
+
+
+def report_only(output: Path) -> int:
+    with run_lock(output):
+        plan = load_run_plan(output)
+        summary_path = output / "summary.json"
+        if summary_path.is_file():
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            if plan is not None:
+                verify_summary(plan, summary)
+        elif plan is not None:
+            logs = read_saved_logs(latest_log_paths(output), plan)
+            summary = recovered_summary(plan, logs)
+        else:
+            raise ValueError(f"No saved run plan or summary at {output}")
+        if plan is not None:
+            selected = plan["specs"]
+        else:
+            if "run_plan_version" in summary:
+                raise ValueError("Run is missing its saved run-plan.json")
+            saved_logs = latest_log_paths(output) or [path for path in summary.get("logs", [])
+                                                     if Path(path).is_file()]
+            selected = legacy_specs_from_logs(summary, [read_eval_log(str(path), header_only=True)
+                                                        for path in saved_logs])
+        apply_reporting(summary, selected, output / "artifacts", summary["epochs"])
+        atomic_json(summary_path, summary)
+    print(f"Updated report: {summary_path}")
     print_kind_report(summary)
     return 0 if summary["status"] == "success" else 1
 

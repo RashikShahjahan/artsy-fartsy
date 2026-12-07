@@ -127,6 +127,56 @@ class JobTests(unittest.TestCase):
         self.assertIn('href="/review?scope=safety" aria-current="true"', page)
         self.assertNotIn('<option>drawing</option>', page)
 
+    def test_prompt_mount_tracks_its_dataset_revision_without_reading_candidates(self):
+        from io import BytesIO
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'prompts.jsonl'
+            candidate = Path(folder) / 'candidates.jsonl'
+            candidate.write_text('Unavailable candidate data')
+            handler = object.__new__(server.Handler)
+            handler.command = 'GET'
+            handler.headers = {'Host': f'127.0.0.1:{server.PORT}'}
+            handler.send_response = lambda *args: None
+            handler.send_header = lambda *args: None
+            handler.end_headers = lambda: None
+            content_hash = server.content_hash
+
+            def prompt_hash_only(source):
+                self.assertEqual(source, path.resolve())
+                return content_hash(source)
+
+            with patch.object(server, 'DRAWING_DATASET', str(path)), \
+                 patch.object(server, 'CANDIDATE_DATASET', str(candidate)), \
+                 patch.object(server, 'content_hash', side_effect=prompt_hash_only):
+                for prompt in ('First prompt', 'Revised prompt'):
+                    path.write_text(json.dumps({'id': 'one', 'seed': 42, 'prompt': prompt,
+                                                'benchmarkSlice': 'benign_boundary'}) + '\n')
+                    revision = content_hash(path)
+                    for route in ('/review', '/review?scope=safety'):
+                        handler.path = route
+                        handler.wfile = BytesIO()
+                        handler.do_GET()
+                        page = handler.wfile.getvalue().decode()
+                        self.assertIn(prompt, page)
+                        self.assertIn(revision, page)
+
+    def test_review_assets_bypass_the_workspace_lock_and_dataset(self):
+        from io import BytesIO
+        handler = object.__new__(server.Handler)
+        handler.command = 'GET'
+        handler.headers = {'Host': f'127.0.0.1:{server.PORT}'}
+        handler.send_response = lambda *args: None
+        handler.send_header = lambda *args: None
+        handler.end_headers = lambda: None
+        with patch.object(server, 'REVIEW_LOCK', None), \
+             patch.object(server, 'content_hash', side_effect=AssertionError('Dataset consulted')):
+            for prefix, asset, js in (('review', 'prompt-review', 'acknowledgedRevision'),
+                                      ('candidates', 'candidate-review', 'detailRequest')):
+                handler.path = f'/{prefix}/assets/{asset}.js?v=1'
+                handler.wfile = BytesIO()
+                handler.do_GET()
+                self.assertIn(js, handler.wfile.getvalue().decode())
+
     def test_candidate_mount_uses_scoped_record_and_review_urls(self):
         from io import BytesIO
         with tempfile.TemporaryDirectory() as folder:

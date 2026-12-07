@@ -1,5 +1,6 @@
 """Local persistence and ownership tests; no hosted services required."""
 import json
+from hashlib import sha256
 import subprocess
 import sys
 import tempfile
@@ -7,11 +8,35 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from training.run_store import atomic_json, run_lock
+from training.run_store import OPENPROCESSING_METRICS_REPAIR, atomic_json, restore_metrics, run_lock
 from training.grpo import validate_resume
 
 
 class RunStoreTests(unittest.TestCase):
+    def test_metrics_repair_rejects_interior_corruption_without_changing_file(self):
+        valid = b'{"step": 1}\n'
+        for invalid in (b'{broken}\n', b'{"step": "\xc3"}\n', b'{"step": true}\n'):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "metrics.jsonl"
+                contents = valid + invalid + b'{"step": 2}\n{"step":'
+                path.write_bytes(contents)
+                with self.assertRaisesRegex(ValueError, r"metrics.*:2"):
+                    restore_metrics(path, 1)
+                self.assertEqual(path.read_bytes(), contents)
+
+    def test_openprocessing_legacy_manifest_allows_only_metrics_repair_upgrade(self):
+        from training import openprocessing_sft
+
+        before, after = OPENPROCESSING_METRICS_REPAIR
+        actual = sha256(Path(openprocessing_sft.__file__).read_bytes()).hexdigest()
+        self.assertEqual(actual, after)
+        self.assertIs(openprocessing_sft.restore_metrics, restore_metrics)
+        old = {"script_sha256": before, "rank": 16}
+        current = {"script_sha256": after, "rank": 16}
+        self.assertTrue(openprocessing_sft.resume_manifest_matches(old, current))
+        self.assertFalse(openprocessing_sft.resume_manifest_matches(old, {**current, "rank": 32}))
+        self.assertFalse(openprocessing_sft.resume_manifest_matches(old, {**current, "script_sha256": "later"}))
+
     def test_lock_excludes_other_process_and_releases_on_death(self):
         with tempfile.TemporaryDirectory() as directory:
             code = ('from pathlib import Path; from training.run_store import run_lock; '

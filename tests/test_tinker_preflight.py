@@ -58,7 +58,9 @@ class TinkerPreflightTests(unittest.TestCase):
              patch("inference.model_catalog.model_catalog", return_value=[entry]), \
              patch("evaluation.harness.httpx.get") as request:
             request.return_value.json.return_value = status
-            check_native_bridge(entry['id'])
+            self.assertEqual(check_native_bridge(entry['id']), entry['model_path'])
+            with self.assertRaisesRegex(RuntimeError, 'different sampler'):
+                check_native_bridge(entry['id'], sampler_path='tinker://prior/final')
             for advertised in ([], [{**entry, "model_path": "tinker://wrong/final"}]):
                 request.return_value.json.return_value = {**status, "models": advertised}
                 with self.assertRaisesRegex(RuntimeError, "Restart `make serve`"):

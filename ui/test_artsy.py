@@ -90,7 +90,7 @@ class ArtsyTests(unittest.TestCase):
             handler.do_POST()
             self.assertEqual(send.call_args.args[1], 403)
 
-    def test_worker_passes_edit_context_ten_turns_and_atomic_progress(self):
+    def test_worker_edits_with_base_while_rlhf_is_offline_and_reports_progress(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             ident, parent = self.completed(root)
@@ -103,6 +103,7 @@ class ArtsyTests(unittest.TestCase):
                 self.assertIn('Previous request: Draw a fox', argv[1])
                 self.assertIn('Requested change: Make it blue', argv[1])
                 self.assertEqual(argv[argv.index('--max-turns') + 1], '10')
+                self.assertEqual(argv[argv.index('--model') + 1], server.MODEL_ID)
                 self.assertEqual(argv[argv.index('--reference-source') + 1], str(parent / 'output/program.py'))
                 progress({'phase': 'previewing', 'turn': 3, 'max_turns': 10})
                 self.assertEqual(json.loads((child / 'progress.json').read_text())['turn'], 3)
@@ -120,9 +121,14 @@ class ArtsyTests(unittest.TestCase):
                 self.assertNotIn('base64', json.dumps(saved))
                 return 0
             with patch.object(server, 'JOBS', root), \
-                 patch('sys.argv', ['ui.worker', str(child), 'Make it blue', '42', 'openai/gpt-6-luna']), \
+                 patch.object(server, 'bridge_model_catalog', return_value=None) as bridge, \
+                 patch('sys.argv', ['ui.worker', str(child), 'Make it blue', '42', server.MODEL_ID]), \
                  patch('evaluation.draw.main', side_effect=draw):
+                request = server.artsy_request({'prompt': 'Make it blue', 'parent_id': ident,
+                                                'model': server.MODEL_ID})
+                self.assertEqual(request['model'], server.MODEL_ID)
                 self.assertEqual(worker.main(), 0)
+                bridge.assert_not_called()
 
     def test_worker_ignores_legacy_approval_mode(self):
         with tempfile.TemporaryDirectory() as temporary:

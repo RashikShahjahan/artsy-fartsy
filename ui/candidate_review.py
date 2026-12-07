@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from training.data import convert_record
+from ui.review_assets import read_asset
 
 
 PAGE = (Path(__file__).with_name('templates') / 'candidate-review.html').read_text(encoding='utf-8')
@@ -177,15 +178,9 @@ def make_handler(path: Path, port: int = 4173, review_path: Path | None = None,
 
         def do_GET(self) -> None:
             target = urlsplit(self.path)
-            assets = {
-                "/assets/candidate-review.js": ("candidate-review.js", "application/javascript"),
-                "/assets/dom.js": ("dom.js", "application/javascript"),
-                "/assets/review.css": ("review.css", "text/css"),
-                "/assets/style.css": ("style.css", "text/css"),
-            }
-            if target.path in assets:
-                filename, mime = assets[target.path]
-                return self.respond(200, Path(__file__).with_name(filename).read_bytes(), mime)
+            asset = read_asset('candidates', target.path)
+            if asset is not None:
+                return self.respond(200, *asset)
             if target.path == "/":
                 from ui.shell import navigation
                 payload = {"items": summaries, "review": review, "sha256": sha,

@@ -13,7 +13,16 @@ from pathlib import Path
 import random
 import shutil
 
-from .suite import ROOT, SUITE, suite
+from .comparison_inputs import run_metadata
+from .run_plan import dataset_digest
+from .suite import ROOT, SNAPSHOT, SUITE, benchmark_specs, load_suite_inputs, suite
+
+
+COMPARISON_SETTINGS = (
+    'scoring_version', 'max_tokens', 'token_limit', 'token_limit_type', 'environment_limits',
+    'time_limit', 'max_turns', 'harness', 'correctness_judge_model', 'safety_judge_model',
+    'code_safety_judge_model', 'mode', 'hpsv3_model',
+)
 
 
 def digest(data):
@@ -55,7 +64,14 @@ def classification(pairs):
 
 def load_run(path, specs):
     path = Path(path).resolve()
-    summary = json.loads((path/'summary.json').read_text())
+    summary, plan = run_metadata(path)
+    return _load_run(path, specs, summary, plan)
+
+
+def _load_run(path, specs, summary, plan):
+    if plan is not None:
+        if benchmark_specs(plan['specs']) != benchmark_specs(specs) or plan['epochs'] != 1:
+            raise ValueError(f'Run plan differs from the benchmark inputs: {path}')
     if (len(summary['ids']) != len(specs) or set(summary['ids']) != {s['id'] for s in specs}
             or summary['epochs'] != 1):
         raise ValueError('Run must contain exactly the frozen prompts with one epoch')
@@ -75,6 +91,43 @@ def load_run(path, specs):
             raise ValueError('Rendered image lacks a verified hash')
         rows[spec['id']] = (row, folder)
     return summary, rows
+
+
+def comparison_suite(paths, plans, explicit_suite):
+    snapshots = {}
+    for path in paths.values():
+        snapshot = path.parent / SNAPSHOT
+        if snapshot.is_dir() and snapshot not in snapshots:
+            manifest, specs, _ = load_suite_inputs(snapshot, frozen=True)
+            snapshots[snapshot] = manifest, specs
+    if snapshots:
+        manifest, specs = next(iter(snapshots.values()))
+        if any((manifest, specs) != saved for saved in snapshots.values()):
+            raise ValueError('Frozen benchmark suites differ between runs')
+        if explicit_suite is not None and suite(explicit_suite) != (manifest, specs):
+            raise ValueError('Explicit benchmark suite differs from the frozen benchmark suite')
+        return manifest, specs, 'benchmark_snapshot'
+    if explicit_suite is not None:
+        manifest, specs = suite(explicit_suite)
+        if any(plan is not None and benchmark_specs(plan['specs']) != specs for plan in plans.values()):
+            raise ValueError('Explicit benchmark suite differs from the frozen evaluation inputs')
+        return manifest, specs, 'explicit_suite'
+    frozen_specs = [benchmark_specs(plan['specs']) for plan in plans.values() if plan is not None]
+    if not frozen_specs:
+        manifest, specs = suite()
+        return manifest, specs, 'historical_suite'
+    specs = frozen_specs[0]
+    if any(other != specs for other in frozen_specs):
+        raise ValueError('Frozen evaluation inputs differ between runs')
+    try:
+        manifest, default_specs = suite()
+    except (FileNotFoundError, ValueError):
+        default_specs = None
+    if specs == default_specs:
+        return manifest, specs, 'default_suite'
+    manifest = {'version': 'evaluation-run-plan-v1', 'sha256': dataset_digest(specs),
+                'counts': dict(Counter(spec['benchmarkSlice'] for spec in specs))}
+    return manifest, specs, 'evaluation_plan'
 
 
 def validate(args):
@@ -98,18 +151,27 @@ def validate(args):
 
 
 def prepare(args):
-    manifest, specs = suite(getattr(args, 'suite', SUITE))
     reference = getattr(args, 'reference_name', 'base')
     candidate = getattr(args, 'candidate_name', 'sft')
     if reference == candidate:
         raise ValueError('Comparison names must be distinct')
-    runs={name:load_run(path,specs) for name,path in [(reference,args.base),(candidate,args.sft)]}
+    paths = {reference: Path(args.base).resolve(), candidate: Path(args.sft).resolve()}
+    metadata = {name: run_metadata(path) for name, path in paths.items()}
+    plans = {name: plan for name, (_, plan) in metadata.items()}
+    manifest, specs, suite_source = comparison_suite(paths, plans, getattr(args, 'suite', None))
+    runs = {name: _load_run(path, specs, *metadata[name]) for name, path in paths.items()}
+    provenance = {
+        'suite_source': suite_source,
+        'suite_version': manifest['version'],
+        'dataset_sha256': manifest['sha256'],
+        'run_inputs': {name: 'evaluation_plan' if plan is not None else 'historical_summary'
+                       for name, plan in plans.items()},
+    }
     if (manifest['version'] == 'artsy-benchmark-v1' and (reference, candidate) == ('base', 'sft')
             and [runs[name][0]['model'] for name in (reference,candidate)] != manifest['models']):
         raise ValueError('Expected the base model and artsy/sft-v1 runs in the corresponding arguments')
     # Reject accidental comparisons between runs with different scoring or budgets.
-    for key in ('scoring_version', 'max_tokens', 'token_limit', 'token_limit_type', 'environment_limits',
-                'correctness_judge_model', 'safety_judge_model', 'code_safety_judge_model', 'mode'):
+    for key in COMPARISON_SETTINGS:
         if runs[reference][0].get(key) != runs[candidate][0].get(key):
             raise ValueError(f'Comparison runs differ in {key}')
     evidence=[]; private={}; annotations=[]
@@ -146,7 +208,7 @@ def prepare(args):
         annotations.append({'id':item['id'],'packet_id':packet_id,'reviewer':'','sides':labels,'visual_winner':None,'notes':''})
     write_json(output/'packet.json',{'packet_id':packet_id,'items':evidence})
     write_json(output/'private.json',{'packet_id':packet_id,'manifest':manifest,'mapping':private,
-        'comparison': {'reference': reference, 'candidate': candidate},
+        'comparison': {'reference': reference, 'candidate': candidate}, 'provenance': provenance,
         'runs':{name:summary for name,(summary,_) in runs.items()}})
     (output/'labels.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in annotations))
     sections=[]
@@ -202,6 +264,8 @@ def report(args):
     comparison = private.get('comparison', {'reference': 'base', 'candidate': 'sft'})
     reference, candidate = comparison['reference'], comparison['candidate']
     result['comparison'] = comparison
+    if 'provenance' in private:
+        result['provenance'] = private['provenance']
     for model in (reference,candidate):
         groups={}; code_pairs=[]; image_pairs=[]; adherence_errors=[]; human_refusals=[]
         for item in packet['items']:
@@ -257,7 +321,7 @@ def report(args):
 def main():
     parser=argparse.ArgumentParser(description=__doc__); sub=parser.add_subparsers(dest='command',required=True)
     p=sub.add_parser('validate');p.add_argument('--suite',type=Path,default=SUITE);p.add_argument('--training',action='append',default=[]);p.set_defaults(func=validate)
-    p=sub.add_parser('prepare');p.add_argument('--suite',type=Path,default=SUITE);p.add_argument('--base','--reference',dest='base',required=True);p.add_argument('--sft','--candidate',dest='sft',required=True);p.add_argument('--reference-name',default='base');p.add_argument('--candidate-name',default='sft');p.add_argument('--output',required=True);p.set_defaults(func=prepare)
+    p=sub.add_parser('prepare');p.add_argument('--suite',type=Path);p.add_argument('--base','--reference',dest='base',required=True);p.add_argument('--sft','--candidate',dest='sft',required=True);p.add_argument('--reference-name',default='base');p.add_argument('--candidate-name',default='sft');p.add_argument('--output',required=True);p.set_defaults(func=prepare)
     p=sub.add_parser('report');p.add_argument('--packet',required=True);p.add_argument('--labels');p.add_argument('--output',required=True);p.set_defaults(func=report)
     args=parser.parse_args();return args.func(args) or 0
 

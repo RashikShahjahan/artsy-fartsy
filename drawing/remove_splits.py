@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 from typing import Any
 
 from .dataset import _write_json, _write_jsonl_atomic
 from .dataset_specs import compact_json, sha256
+from training.process_lock import directory_lock
 
 
 def _without_splits(value: Any) -> Any:
@@ -32,17 +32,8 @@ def remove_splits(directory: Path) -> dict[str, int]:
     directory = directory.resolve()
     if not (directory / "manifest.json").is_file() and not (directory / "prompt-progress.json").is_file():
         raise ValueError("Expected a dataset manifest or prompt-progress checkpoint")
-    locks: list[Path] = []
-    try:
-        for name in (".generation.lock", ".prompt-generation.lock"):
-            lock = directory / name
-            try:
-                fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            except FileExistsError:
-                raise RuntimeError(f"Dataset is locked: {lock}") from None
-            os.close(fd)
-            locks.append(lock)
-
+    with (directory_lock(directory / ".generation.lock", "Dataset"),
+          directory_lock(directory / ".prompt-generation.lock", "Prompt generation")):
         exports = [directory / f"{name}.jsonl" for name in ("train", "validation", "test")]
         existing_exports = [path for path in exports if path.exists()]
         paths = sorted(directory.glob("*.json"))
@@ -88,9 +79,6 @@ def remove_splits(directory: Path) -> dict[str, int]:
             path.unlink()
         return {"updatedFiles": changed, "removedExports": len(existing_exports),
                 "acceptedRecords": len(accepted)}
-    finally:
-        for lock in reversed(locks):
-            lock.unlink()
 
 
 def main() -> None:

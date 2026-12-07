@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 from evaluation.score_hpsv3 import score_runs
 from evaluation.resume_eval import prepare_retry_log
+from evaluation.run_plan import publish_run_plan, summary_settings
 
 
 class DeferredScoreTests(unittest.TestCase):
@@ -54,11 +55,31 @@ class DeferredScoreTests(unittest.TestCase):
         load_again = Mock(side_effect=AssertionError('must reuse saved scores'))
         score_runs(self.runs, self.output, 'pinned', load_again)
         load_again.assert_not_called()
-        self.assertFalse((self.output / '.hpsv3-score.lock').exists())
+        self.assertTrue((self.output / '.hpsv3-score.lock').is_dir())
 
     def test_tampered_image_fails_before_gpu_load(self):
         (self.runs['rank64'] / 'artifacts/valid-1/image.png').write_bytes(b'tampered')
         with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            score_runs(self.runs, self.output, 'pinned', self.load)
+        self.load.assert_not_called()
+
+    def test_different_frozen_difficulty_fails_before_scoring(self):
+        for number, run in enumerate(self.runs.values()):
+            summary = json.loads((run / 'summary.json').read_text())
+            specs = [{'id': sid, 'prompt': sid, 'seed': 42, 'difficulty': ('easy', 'hard')[number]}
+                     for sid in summary['ids']]
+            plan = publish_run_plan(run, {**summary, 'samples': len(specs)}, specs)
+            (run / 'summary.json').write_text(json.dumps(summary_settings(plan)))
+        with self.assertRaisesRegex(ValueError, 'Frozen evaluation prompts differ'):
+            score_runs(self.runs, self.output, 'pinned', self.load)
+        self.load.assert_not_called()
+        self.assertFalse(self.output.exists())
+
+    def test_legacy_prompt_mismatch_fails_before_scoring(self):
+        path = self.runs['rank64'] / 'artifacts/missing-1/result.json'
+        result = json.loads(path.read_text())
+        path.write_text(json.dumps({**result, 'prompt': 'a different drawing'}))
+        with self.assertRaisesRegex(ValueError, 'Prompt/seed mismatch'):
             score_runs(self.runs, self.output, 'pinned', self.load)
         self.load.assert_not_called()
 

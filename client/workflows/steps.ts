@@ -1,9 +1,11 @@
 import { Sandbox } from '@vercel/sandbox';
 import { get, put } from '@vercel/blob';
 import { contentHash as hash, pngData } from '../lib/server/artifacts.ts';
-import { job, patch, redis, type Job } from '../lib/server/store.ts';
+import { claimDrawing, job, patch, releaseDrawing, type Job } from '../lib/server/store.ts';
 import { box, readJson, sandboxAuth } from '../lib/server/sandbox.ts';
 import type { Step } from '../lib/types';
+
+const drawingTimeoutMs = 1_100_000;
 
 async function save(id: string, name: string, data: Buffer) {
   const blob = await put(`artsy/${id}/${name}`, data, { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: name.endsWith('.png') ? 'image/png' : 'application/octet-stream' });
@@ -19,11 +21,17 @@ async function source(parent: Job) {
   return data;
 }
 
+export async function claim(id: string, owner: string, runId: string) {
+  'use step';
+  return claimDrawing(id, owner, runId);
+}
+
 export async function initialize(id: string) {
   'use step';
   console.log('Initializing drawing', id);
-  const value = (await job(id))!;
-  if (value.state === 'cancelled') return;
+  const value = await job(id);
+  if (value?.state !== 'queued') return;
+  if (Date.now() - value.createdAt > drawingTimeoutMs) throw new Error('Drawing timed out');
   const image = process.env.ARTSY_SANDBOX_IMAGE;
   const snapshotId = process.env.ARTSY_SANDBOX_SNAPSHOT;
   const runtimeSource = snapshotId ? { source: { type: 'snapshot' as const, snapshotId } } : { image };
@@ -37,6 +45,8 @@ export async function initialize(id: string) {
   }
   const agent = await Sandbox.getOrCreate({ name: agentName, ...runtimeSource, persistent: false, timeout: 1_200_000, ...sandboxAuth() });
   await agent.writeFiles([{ path: '/vercel/sandbox/job/request.json', content: Buffer.from(JSON.stringify({ prompt: value.prompt, parentPrompt: value.parent_id ? (await job(value.parent_id))?.prompt : undefined })) }]);
+  if ((await job(id))?.state !== 'queued') return;
+  if (Date.now() - value.createdAt > drawingTimeoutMs) throw new Error('Drawing timed out');
   const command = await agent.runCommand({ cmd: '/usr/local/bin/python', args: ['/opt/artsy/app/agent.py'], detached: true, cwd: '/opt/artsy/app', env: { PYTHONPATH: '/opt/artsy/app:/opt/artsy/app/runtime', MSWEA_GLOBAL_CONFIG_DIR: '/tmp/mini-swe-agent', TINKER_API_KEY: process.env.TINKER_API_KEY, ARTSY_TINKER_MODEL_PATH: process.env.ARTSY_TINKER_MODEL_PATH } });
   await patch(id, { commandId: command.cmdId });
   // Cancellation can arrive while the VMs are starting. Never overwrite it.
@@ -48,9 +58,9 @@ initialize.maxRetries = 0;
 type ActionResult = { returncode: number; content: Array<{ type: string; text?: string; image_url?: { url: string } }>; terminal?: boolean; submission?: { source: string; png: string; sourceHash: string; imageHash: string } };
 export async function advance(id: string) {
   'use step';
-  const value = (await job(id))!;
-  if (value.state === 'cancelled') return true;
-  if (Date.now() - value.createdAt > 1_100_000) throw new Error('Drawing timed out');
+  const value = await job(id);
+  if (value?.state !== 'running') return true;
+  if (Date.now() - value.createdAt > drawingTimeoutMs) throw new Error('Drawing timed out');
   const agent = await box(value.agent!);
   const done = await readJson<{ ok: boolean }>(agent, 'done.json');
   if (done) { if (!done.ok) throw new Error('Agent failed'); return true; }
@@ -97,8 +107,8 @@ advance.maxRetries = 0;
 export async function finalize(id: string) {
   'use step';
   console.log('Finalizing drawing', id);
-  const value = (await job(id))!;
-  if (value.state === 'cancelled') return;
+  const value = await job(id);
+  if (value?.state !== 'running') return;
   const agent = await box(value.agent!);
   const trace = await agent.readFileToBuffer({ path: '/vercel/sandbox/job/trace.json' });
   const files = { ...value.files };
@@ -138,9 +148,6 @@ export async function cleanup(id: string) {
   }));
   const failure = stopped.find(result => result.status === 'rejected');
   if (failure?.status === 'rejected') throw failure.reason;
-  if (value) await redis().eval(
-    "if redis.call('GET', KEYS[1]) == ARGV[1] then return redis.call('DEL', KEYS[1]) end return 0",
-    [`artsy:active:${value.owner}`], [id]);
-
+  if (value) await releaseDrawing(value.owner, id);
 }
 

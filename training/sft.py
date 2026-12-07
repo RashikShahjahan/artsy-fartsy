@@ -11,7 +11,7 @@ import math
 from pathlib import Path
 import random
 
-from training.run_store import atomic_json, contents, run_lock
+from training.run_store import atomic_json, contents, restore_metrics, run_lock
 from training.data import LOSS_POLICIES, LOSS_POLICY, ROOT, digest, load_examples
 from drawing.config import IMAGE_SIZE, MODEL_ID, MODEL_REVISION, MODEL_CONTEXT_WINDOW
 from drawing.model_profiles import resolve_model, load_metadata
@@ -234,14 +234,16 @@ def _train_locked(args, data: list, manifest: dict):
         if (args.output_dir / "final.json").exists():
             raise ValueError("Run is already finalized")
         start_step = checkpoint["step"]
-    elif contents(args.output_dir):
-        existing = contents(args.output_dir)
-        if (len(existing) != 1 or existing[0].name != "training-manifest.json"
-                or json.loads(existing[0].read_text()).get("config") != config):
+    elif existing := {path.name for path in contents(args.output_dir)}:
+        manifest_path = args.output_dir / "training-manifest.json"
+        if (not manifest_path.is_file() or existing - {"training-manifest.json", "metrics.jsonl"}
+                or json.loads(manifest_path.read_text()).get("config") != config):
             raise ValueError("Output directory is not empty; choose a fresh directory or resume")
     if not 0 <= start_step <= total_steps:
         raise ValueError("No remaining optimizer steps; increase --epochs or --max-steps")
 
+    metrics_path = args.output_dir / "metrics.jsonl"
+    restore_metrics(metrics_path, start_step)
     service = tinker.ServiceClient()
     if hasattr(getattr(tinker, "RestClient", None), "get_server_capabilities"):
         capabilities = tinker.RestClient().get_server_capabilities().result()
@@ -262,7 +264,7 @@ def _train_locked(args, data: list, manifest: dict):
                     packages={name: version(name) for name in ("tinker", "tinker-cookbook", "transformers")},
                     config=config, total_steps=total_steps)
     atomic_json(args.output_dir / "training-manifest.json", manifest)
-    with (args.output_dir / "metrics.jsonl").open("a") as metrics:
+    with metrics_path.open("a") as metrics:
         for step, batch in enumerate(batches(data, args.batch_size, args.epochs, args.seed), 1):
             if step <= start_step:
                 continue

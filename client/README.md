@@ -116,4 +116,6 @@ repositories. Repository IDs and verified commit revisions are recorded in
 [`inference/huggingface_models.json`](../inference/huggingface_models.json).
 To export completed checkpoints again, run
 `.venv/bin/python -m scripts.publish_models` with Tinker credentials and a
-Hugging Face login.
+Hugging Face login. The publisher records the sampler URI, base revision,
+converter fingerprint and SHA-256 hashes alongside the cached adapters. Reusing
+a checkpoint directory with a different sampler rebuilds its export.

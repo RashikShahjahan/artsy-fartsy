@@ -1,8 +1,10 @@
-import { sleep } from 'workflow';
-import { initialize, advance, finalize, fail, cleanup } from './steps';
+import { getWorkflowMetadata, sleep } from 'workflow';
+import { claim, initialize, advance, finalize, fail, cleanup } from './steps';
 
-export async function draw(id: string) {
+export async function draw(id: string, owner?: string) {
   'use workflow';
+  // Runs dispatched before ownership was tracked have no owner argument.
+  if (owner && !(await claim(id, owner, getWorkflowMetadata().workflowRunId))) return;
   console.log('Drawing workflow started', id);
   try {
     await initialize(id);

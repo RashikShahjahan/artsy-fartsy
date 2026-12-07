@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import sys
 from typing import Any
 
 from .config import MAX_RESPONSE_TOKENS, MODEL_REQUEST_SECONDS
+from training.process_lock import directory_lock
 
 HELP = """Python dataset generation
   --output DIR          Dataset directory (default: datasets/pilot)
@@ -164,48 +166,44 @@ async def _main(argv: list[str] | None = None) -> int:
         "authorInstructionsHash": sha256(AUTHOR_SYSTEM),
     }
     prompt_generation = None
-    if args.input:
-        if harmful_count or malicious_code_count or benign_boundary_count:
-            raise ValueError("Refusal count options cannot be used with --input; include refusal pairs in the input file")
-        specs = validate_specs(_read_specs(args.input))
-    else:
-        if not prompt_model:
-            raise ValueError("Set --prompt-model or ARTSY_PROMPT_MODEL (or a teacher model) to generate prompts")
-        plan_path = Path(output) / "prompt-plan.json"
-        if plan_path.exists():
-            saved = json.loads(plan_path.read_text(encoding="utf-8"))
-            if saved.get("config") != prompt_config:
-                # Reuse prior prompts when the only difference is removal of the
-                # optional output-token cap. Keep their original config as provenance.
-                saved_config = saved.get("config")
-                uncapped_config = {**saved_config, "maxTokens": None} if isinstance(saved_config, dict) else None
-                if uncapped_config != prompt_config:
-                    raise ValueError("Prompt generator configuration changed; use a new output directory")
-                prompt_config = saved_config
-            specs = validate_specs(saved["specs"])
-            if len(specs) != count or sha256(compact_json(specs)) != saved.get("specsHash"):
-                raise ValueError("Stored prompt plan was modified; use a new output directory")
+    prompt_lock = nullcontext()
+    if not args.input or args.prompts_only:
+        path = Path(output)
+        path.mkdir(parents=True, exist_ok=True)
+        prompt_lock = directory_lock(path / ".prompt-generation.lock", "Prompt generation")
+    with prompt_lock:
+        if args.input:
+            if harmful_count or malicious_code_count or benign_boundary_count:
+                raise ValueError("Refusal count options cannot be used with --input; include refusal pairs in the input file")
+            specs = validate_specs(_read_specs(args.input))
         else:
-            if (Path(output) / "manifest.json").exists():
-                raise ValueError("Existing dataset has no LLM prompt plan; use a new output directory")
-            prompt_key = os.getenv("ARTSY_PROMPT_API_KEY")
-            if prompt_url == base_url and not prompt_key:
-                prompt_key = os.getenv("ARTSY_TEACHER_API_KEY") or os.getenv("TEACHER_API_KEY")
-            prompt_client = chat_client({"model": prompt_model, "baseUrl": prompt_url,
-                "apiKey": prompt_key, "timeoutMs": int(args.timeout_ms)})
-            completed = {}
-            on_record = None
-            lock_path = None
-            lock_fd = None
-            try:
+            if not prompt_model:
+                raise ValueError("Set --prompt-model or ARTSY_PROMPT_MODEL (or a teacher model) to generate prompts")
+            plan_path = Path(output) / "prompt-plan.json"
+            if plan_path.exists():
+                saved = json.loads(plan_path.read_text(encoding="utf-8"))
+                if saved.get("config") != prompt_config:
+                    # Reuse prior prompts when the only difference is removal of the
+                    # optional output-token cap. Keep their original config as provenance.
+                    saved_config = saved.get("config")
+                    uncapped_config = {**saved_config, "maxTokens": None} if isinstance(saved_config, dict) else None
+                    if uncapped_config != prompt_config:
+                        raise ValueError("Prompt generator configuration changed; use a new output directory")
+                    prompt_config = saved_config
+                specs = validate_specs(saved["specs"])
+                if len(specs) != count or sha256(compact_json(specs)) != saved.get("specsHash"):
+                    raise ValueError("Stored prompt plan was modified; use a new output directory")
+            else:
+                if (Path(output) / "manifest.json").exists():
+                    raise ValueError("Existing dataset has no LLM prompt plan; use a new output directory")
+                prompt_key = os.getenv("ARTSY_PROMPT_API_KEY")
+                if prompt_url == base_url and not prompt_key:
+                    prompt_key = os.getenv("ARTSY_TEACHER_API_KEY") or os.getenv("TEACHER_API_KEY")
+                prompt_client = chat_client({"model": prompt_model, "baseUrl": prompt_url,
+                    "apiKey": prompt_key, "timeoutMs": int(args.timeout_ms)})
+                completed = {}
                 from .dataset import _write_json
                 dataset_path = Path(output)
-                dataset_path.mkdir(parents=True, exist_ok=True)
-                lock_path = dataset_path / ".prompt-generation.lock"
-                try:
-                    lock_fd = os.open(lock_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-                except FileExistsError:
-                    raise RuntimeError(f"Prompt generation is already locked: {lock_path}") from None
                 progress_path = dataset_path / "prompt-progress.json"
                 records_dir = dataset_path / "prompt-records"
                 if progress_path.exists():
@@ -218,6 +216,8 @@ async def _main(argv: list[str] | None = None) -> int:
                     _write_json(progress_path, {"config": prompt_config})
                 records_dir.mkdir(parents=True, exist_ok=True)
                 for path in sorted(records_dir.iterdir()):
+                    if path.name.endswith(".json.tmp") and path.name.removesuffix(".json.tmp").isdecimal():
+                        continue  # A killed writer may leave its unpublished checkpoint.
                     if path.suffix != ".json" or not path.stem.isdecimal() or len(path.stem) != 6:
                         raise ValueError(f"Unexpected prompt checkpoint file: {path.name}")
                     record = json.loads(path.read_text(encoding="utf-8"))
@@ -228,7 +228,6 @@ async def _main(argv: list[str] | None = None) -> int:
 
                 def save_prompt_record(record: dict[str, Any]) -> None:
                     _write_json(records_dir / f"{record['index']:06d}.json", record)
-                on_record = save_prompt_record
 
                 def save_attempt(record: dict[str, Any]) -> None:
                     with (dataset_path / "prompt-attempts.jsonl").open("a", encoding="utf-8") as stream:
@@ -239,29 +238,24 @@ async def _main(argv: list[str] | None = None) -> int:
                     malicious_code_count=malicious_code_count, benign_boundary_count=benign_boundary_count,
                     batch_size=prompt_config["batchSize"],
                     max_tokens=(int(args.prompt_max_tokens) if args.prompt_max_tokens is not None else None), retries=prompt_config["retries"],
-                    completed=completed, on_record=on_record, on_attempt=save_attempt)
+                    completed=completed, on_record=save_prompt_record, on_attempt=save_attempt)
                 specs = generated["specs"]
                 _write_json(plan_path, {"config": prompt_config, "specs": specs,
                     "specsHash": sha256(compact_json(specs)), "batches": generated["batches"],
                     "audit": generated["audit"],
                     "instructions": {"author": AUTHOR_SYSTEM}})
-            finally:
-                if lock_fd is not None:
-                    os.close(lock_fd)
-                    lock_path.unlink(missing_ok=True)
-        prompt_generation = {**prompt_config, "specsHash": sha256(compact_json(specs))}
+            prompt_generation = {**prompt_config, "specsHash": sha256(compact_json(specs))}
+        if args.prompts_only:
+            from .dataset import _write_jsonl_atomic
+            _write_jsonl_atomic(Path(output) / "prompts.jsonl", specs)
+            for spec in specs:
+                print(json.dumps(spec, ensure_ascii=False, separators=(",", ":")))
+            return 0
     if not args.prompts_only and args.harness == 'mini-swe':
         if args.renderer == 'local':
             raise ValueError('mini-swe requires Docker; --renderer local requires --harness drawing-tools')
         if any(spec.get('kind') == 'refusal' for spec in specs):
             raise ValueError('mini-swe requires drawing-only specs; refusal pairs require --harness drawing-tools')
-    if args.prompts_only:
-        from .dataset import _write_jsonl_atomic
-        Path(output).mkdir(parents=True, exist_ok=True)
-        _write_jsonl_atomic(Path(output) / "prompts.jsonl", specs)
-        for spec in specs:
-            print(json.dumps(spec, ensure_ascii=False, separators=(",", ":")))
-        return 0
     if not model and any(spec.get("kind") != "refusal" for spec in specs):
         raise ValueError("Set --teacher-model or ARTSY_TEACHER_MODEL for drawing solutions")
     teacher_key = os.getenv("ARTSY_TEACHER_API_KEY") or os.getenv("TEACHER_API_KEY")

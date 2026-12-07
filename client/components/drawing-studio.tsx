@@ -49,6 +49,7 @@ export function DrawingStudio() {
   const [savedRun, setSavedRun] = useState<Run | null>(null);
   const [canceling, setCanceling] = useState(false);
   const submitting = useRef(false);
+  const pendingSubmission = useRef<{ prompt: string; parentId?: string; key: string } | null>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -212,9 +213,13 @@ export function DrawingStudio() {
     voice.cancelSpeech();
     try {
       const parentId = promptParent(version);
+      if (pendingSubmission.current?.prompt !== text || pendingSubmission.current.parentId !== parentId) {
+        const key = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, "0")).join("");
+        pendingSubmission.current = { prompt: text, parentId, key };
+      }
       const response = await fetch("/api/artsy/runs", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: { "Content-Type": "application/json", "Idempotency-Key": pendingSubmission.current.key },
         body: JSON.stringify({
           prompt: text,
           ...(parentId ? { parent_id: parentId } : {}),
@@ -227,6 +232,7 @@ export function DrawingStudio() {
         throw new Error(
           data.error || "I couldn’t start this drawing. Please try again.",
         );
+      pendingSubmission.current = null;
       rememberRun(data.id);
       setPrompt("");
       setSavedRun(null);

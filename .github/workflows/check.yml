@@ -1,0 +1,43 @@
+name: Repository checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: ${{ matrix.suite }}
+    # The macOS ARM wheels run the CPU suites without installing CUDA libraries.
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - suite: Core
+            project: .
+            target: check
+          - suite: Client
+            project: .
+            target: client-check
+          - suite: Inkling
+            project: training/inkling
+            target: test-inkling
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.9.8"
+      - if: matrix.suite != 'Inkling'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - if: matrix.suite != 'Inkling'
+        run: brew install cairo pkgconf
+      - run: uv sync --locked --project ${{ matrix.project }}
+      - if: matrix.suite == 'Client'
+        run: npm ci --prefix client
+      - run: make ${{ matrix.target }}

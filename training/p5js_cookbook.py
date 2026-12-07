@@ -194,12 +194,29 @@ Set visible_text for discernible writing, numerals, signatures, or watermarks th
 
 Return JSON only with integer adherence_score, booleans visible_text and recognizable_subject, and string evidence. In one or two sentences, identify the code operation and the visible feature that determined the score."""
 CODE_JUDGE_ATTEMPT_TIMEOUT_SECONDS = 35
+CODE_JUDGE_INPUT_FIELDS = ("art_brief", "p5js_source")
+
+
+def code_judge_contract(renderer) -> dict:
+    return {
+        "mode": "code_only",
+        "model": JUDGE_MODEL,
+        "tokenizer": POLICY_TOKENIZER,
+        "renderer": POLICY_RENDERER,
+        "system_prompt": CODE_JUDGE_PROMPT,
+        "user_json_fields": list(CODE_JUDGE_INPUT_FIELDS),
+        "stop_sequences": list(renderer.get_stop_sequences()),
+        "attempts": [list(attempt) for attempt in JUDGE_ATTEMPTS],
+        "attempt_timeout_seconds": CODE_JUDGE_ATTEMPT_TIMEOUT_SECONDS,
+    }
 
 
 async def grade_code(sampler, renderer, brief, source):
     messages = [
         {"role": "system", "content": CODE_JUDGE_PROMPT},
-        {"role": "user", "content": json.dumps({"art_brief": brief, "p5js_source": source}, ensure_ascii=False)},
+        {"role": "user", "content": json.dumps(
+            dict(zip(CODE_JUDGE_INPUT_FIELDS, (brief, source), strict=True)), ensure_ascii=False,
+        )},
     ]
     stops = renderer.get_stop_sequences()
     for attempt, (effort, temperature, seed, budget) in enumerate(JUDGE_ATTEMPTS, 1):

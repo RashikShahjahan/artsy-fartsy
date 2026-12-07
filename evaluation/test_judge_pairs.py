@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 from evaluation import judge_pairs, compare_pipeline
+from evaluation.run_plan import publish_run_plan, summary_settings
 
 
 class FourModelTests(unittest.TestCase):
@@ -76,6 +77,19 @@ class FourModelTests(unittest.TestCase):
         path.write_text(json.dumps(data))
         (path.parent / 'image.png').write_bytes(b'changed')
         with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+            judge_pairs.inputs(runs=self.runs)
+
+    def test_judging_matches_old_results_to_frozen_inputs(self):
+        run = self.runs['base']
+        path = run / 'summary.json'
+        summary = json.loads(path.read_text())
+        plan = publish_run_plan(run, {**summary, 'samples': 1},
+                                [{'id': 'prompt', 'prompt': 'a shoe', 'seed': 42}])
+        path.write_text(json.dumps(summary_settings(plan)))
+        _, pairs = judge_pairs.inputs(runs=self.runs)
+        self.assertEqual(pairs[0]['prompt'], 'a shoe')
+        (run / 'run-plan.json').unlink()
+        with self.assertRaisesRegex(ValueError, 'missing its saved run-plan.json'):
             judge_pairs.inputs(runs=self.runs)
 
     def test_missing_fourth_image_requires_null_score(self):

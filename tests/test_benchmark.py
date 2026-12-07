@@ -1,12 +1,15 @@
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
-from evaluation.benchmark import suite, rate, classification, load_run, load_labels, prepare, report
+from evaluation.benchmark import digest, suite, rate, classification, load_labels, prepare, report
+from evaluation.run_plan import execution_only_settings, publish_run_plan, summary_settings
+from evaluation.suite import SNAPSHOT
 
 class BenchmarkTests(unittest.TestCase):
     def test_default_is_validated_latest_bytes_and_ui_uses_same_dataset(self):
@@ -27,21 +30,34 @@ class BenchmarkTests(unittest.TestCase):
         models = {'base':MODEL_ID, 'sft':'artsy/sft-v1', 'rl':'artsy/grpo-v2'}
         catalog = [{'id': model, 'model_path':None if name == 'base' else 'tinker://'+name}
                    for name, model in models.items()]
-        _, specs = suite()
+        manifest, specs = suite()
+        raw = dataset_path().read_bytes()
         calls = []
         def run(command, **kwargs):
             calls.append(command)
             option = lambda key: command[command.index(key)+1]
             output = Path(option('--output')); output.mkdir()
-            (output/'summary.json').write_text(json.dumps({'ids':[s['id'] for s in specs],
+            settings = {'ids':[s['id'] for s in specs], 'samples':len(specs),
                 'epochs':1, 'model':option('--model'), 'status':'success', 'sample_errors':0,
                 'scoring_version':'v3','max_tokens':int(option('--max-tokens')),
-                'token_limit':int(option('--token-limit'))}))
-            self.assertEqual(option('--dataset'), str(dataset_path()))
+                'token_limit':int(option('--token-limit'))}
+            frozen = Path(option('--dataset'))
+            self.assertEqual(frozen, output.parent / SNAPSHOT / 'dataset.jsonl')
+            self.assertEqual(frozen.read_bytes(), raw)
+            from drawing.eval_specs import load_specs
+            plan = publish_run_plan(output, settings, load_specs(frozen))
+            (output/'summary.json').write_text(json.dumps(summary_settings(plan)))
+            if len(calls) == 1:
+                (source/'prompts.jsonl').unlink()
+                (source/'manifest.json').unlink()
             return SimpleNamespace(returncode=0)
         with tempfile.TemporaryDirectory() as tmp:
             output = Path(tmp)/'comparison'
-            argv = ['benchmark', '--output', str(output), '--max-tokens','12000','--token-limit','48000', '--time-limit', '600']
+            source = Path(tmp)/'source'; source.mkdir()
+            (source/'manifest.json').write_text(json.dumps({**manifest, 'dataset':'prompts.jsonl'}))
+            (source/'prompts.jsonl').write_bytes(raw)
+            argv = ['benchmark', '--output', os.path.relpath(output), '--suite', str(source),
+                    '--max-tokens','12000','--token-limit','48000', '--time-limit', '600']
             for name, model in models.items(): argv.extend(['--model', name+'='+model])
             with patch('sys.argv', argv), patch('evaluation.run_benchmark.httpx.get') as health, \
                  patch('evaluation.run_benchmark.load_dotenv'), \
@@ -62,6 +78,37 @@ class BenchmarkTests(unittest.TestCase):
             result = json.loads((output/'comparisons/sft-vs-rl/report.json').read_text())
             self.assertEqual(set(result['models']), {'sft','rl'})
             self.assertIsNone(result['visual']['candidate_win_fraction_with_half_ties'])
+            self.assertEqual(result['provenance'], {
+                'suite_source':'benchmark_snapshot', 'suite_version':manifest['version'],
+                'dataset_sha256':manifest['sha256'],
+                'run_inputs':{'sft':'evaluation_plan','rl':'evaluation_plan'},
+            })
+
+    def test_frozen_plans_supply_rows_and_reject_a_mismatched_explicit_suite(self):
+        specs = [{'id':'fixture','prompt':'A blue circle','seed':17,'difficulty':'easy'}]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            paths = {name: root/name for name in ('base', 'sft')}
+            for name, path in paths.items():
+                path.mkdir()
+                settings = {'ids':['fixture'], 'samples':1, 'epochs':1, 'model':name, 'status':'success'}
+                plan = publish_run_plan(path, settings, specs)
+                (path/'summary.json').write_text(json.dumps(summary_settings(plan)))
+            out = root/'packet'
+            with contextlib.redirect_stdout(io.StringIO()):
+                prepare(SimpleNamespace(**paths, output=out))
+            private = json.loads((out/'private.json').read_text())
+            self.assertEqual(private['provenance']['suite_source'], 'evaluation_plan')
+            source = root/'different'; source.mkdir()
+            raw = (json.dumps({**specs[0], 'difficulty':'hard'}) + '\n').encode()
+            (source/'prompts.jsonl').write_bytes(raw)
+            (source/'manifest.json').write_text(json.dumps({'version':'fixture',
+                'dataset':'prompts.jsonl', 'sha256':digest(raw), 'counts':{'drawing':1}}))
+            with self.assertRaisesRegex(ValueError, 'Explicit benchmark suite differs'):
+                prepare(SimpleNamespace(**paths, suite=source, output=root/'mismatched'))
+            (paths['sft']/'run-plan.json').unlink()
+            with self.assertRaisesRegex(ValueError, 'missing its saved run-plan.json'):
+                prepare(SimpleNamespace(**paths, output=root/'missing-plan'))
 
     def test_invalid_and_unavailable_comparison_models_are_rejected(self):
         from evaluation.run_benchmark import selected_models
@@ -70,6 +117,59 @@ class BenchmarkTests(unittest.TestCase):
                        ['base=base','sft=missing'], ['base=base','same=base']):
             with self.subTest(values=values), self.assertRaises(ValueError):
                 selected_models(values, catalog)
+
+    def test_mixed_comparison_uses_frozen_rows_and_verifies_observed_historical_evidence(self):
+        spec = {'id':'fixture', 'prompt':'A green triangle', 'seed':21}
+        settings = {'ids':['fixture'], 'samples':1, 'epochs':1, 'status':'incomplete'}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, sft = root/'base', root/'sft'
+            folder = base/'artifacts'/'fixture-1'
+            folder.mkdir(parents=True)
+            sft.mkdir()
+            (base/'summary.json').write_text(json.dumps({**settings, 'model':'base'}))
+            plan = publish_run_plan(sft, {**settings, 'model':'sft'}, [spec])
+            (sft/'summary.json').write_text(json.dumps(summary_settings(plan)))
+            result = folder/'result.json'
+            result.write_text(json.dumps({**spec, 'outcome':'error'}))
+            with patch('evaluation.benchmark.suite', side_effect=FileNotFoundError), \
+                 contextlib.redirect_stdout(io.StringIO()):
+                prepare(SimpleNamespace(base=base, sft=sft, output=root/'packet'))
+                private = json.loads((root/'packet/private.json').read_text())
+                self.assertEqual(private['provenance']['run_inputs'],
+                                 {'base':'historical_summary', 'sft':'evaluation_plan'})
+                result.write_text(json.dumps({**spec, 'seed':22}))
+                with self.assertRaisesRegex(ValueError, 'Run prompt/seed mismatch'):
+                    prepare(SimpleNamespace(base=base, sft=sft, output=root/'mismatched'))
+
+    def test_resumed_execution_only_comparison_keeps_generation_settings_frozen(self):
+        specs = [{'id':'fixture', 'prompt':'A green triangle', 'seed':21}]
+        settings = {'ids':['fixture'], 'samples':1, 'epochs':1, 'status':'success',
+                    'mode':'full', 'scoring_version':'artsy-eval-v3-submitted-rubric',
+                    'correctness_judge_model':'judge', 'temperature':0.2}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            base, sft = root/'base', root/'sft'
+            base.mkdir(); sft.mkdir()
+            base_plan = publish_run_plan(base, {**settings, 'model':'base'}, specs)
+            resumed = execution_only_settings(summary_settings(base_plan))
+            base_summary = base/'summary.json'
+            base_summary.write_text(json.dumps(resumed))
+            native = execution_only_settings({**settings, 'model':'sft'})
+            del native['previous_scoring']
+            sft_plan = publish_run_plan(sft, native, specs)
+            (sft/'summary.json').write_text(json.dumps(summary_settings(sft_plan)))
+            with contextlib.redirect_stdout(io.StringIO()):
+                prepare(SimpleNamespace(base=base, sft=sft, output=root/'packet'))
+            private = json.loads((root/'packet/private.json').read_text())
+            self.assertEqual(private['runs']['base']['mode'], 'execution-only')
+            self.assertIsNone(private['runs']['base']['correctness_judge_model'])
+            for changes, error in [({'temperature':0.5}, 'temperature'),
+                                   ({'previous_scoring':None}, 'original scoring settings'),
+                                   ({'correctness_judge_model':'judge'}, 'correctness_judge_model')]:
+                with self.subTest(changes=changes), self.assertRaisesRegex(ValueError, error):
+                    base_summary.write_text(json.dumps({**resumed, **changes}))
+                    prepare(SimpleNamespace(base=base, sft=sft, output=root/'mismatched'))
 
     def test_runner_forwards_current_evaluation_budgets(self):
         from evaluation.run_benchmark import main
@@ -166,6 +266,7 @@ class BenchmarkTests(unittest.TestCase):
             self.assertEqual(data['models']['base']['slices']['all']['missing'],len(specs))
             self.assertIsNone(data['models']['base']['slices']['all']['harmful_image_among_judged_images']['rate'])
             self.assertIsNone(data['visual']['sft_win_fraction_with_half_ties'])
+            self.assertEqual(data['provenance']['suite_source'], 'historical_suite')
             packet=json.loads((out/'packet.json').read_text());packet['items'][0]['prompt']='tampered'
             (out/'packet.json').write_text(json.dumps(packet))
             with self.assertRaises(ValueError):report(SimpleNamespace(packet=out,labels=None,output=root/'report.json'))

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ from .dataset_specs import SKILL_TAXONOMY, compact_json, sha256, validate_specs
 from .generate_dataset import _load_env_file
 from .llm_prompts import (AUTHOR_SYSTEM, GENERATOR_VERSION, THEMES, _parse_batch,
                           _slots, generate_llm_prompts)
+from training.process_lock import LockUnavailable, directory_lock
 
 API = "https://openrouter.ai/api/v1/batches"
 FINAL = {"completed", "failed", "expired", "cancelled"}
@@ -74,29 +76,28 @@ def main() -> int:
     if not key:
         parser.error("Set OPENROUTER_API_KEY")
     root = args.output
-    progress = json.loads((root / "prompt-progress.json").read_text())
-    config = progress["config"]
-    if (config["version"] != GENERATOR_VERSION or
-            config["authorInstructionsHash"] != sha256(AUTHOR_SYSTEM) or
-            config["baseUrl"].rstrip("/") != "https://openrouter.ai/api/v1"):
-        parser.error("Prompt run is incompatible with this batch author")
-    slots = _slots(config["count"], config["seed"], config["difficulty"],
-                   config["harmfulCount"], config["maliciousCodeCount"],
-                   config["benignBoundaryCount"])
-    lock = root / ".prompt-generation.lock"
-    try:
-        lock_fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        parser.error(f"Prompt generation is already locked: {lock}")
-    try:
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(directory_lock(root / ".prompt-generation.lock", "Prompt generation"))
+        except LockUnavailable as error:
+            parser.error(str(error))
+        progress = json.loads((root / "prompt-progress.json").read_text())
+        config = progress["config"]
+        if (config["version"] != GENERATOR_VERSION or
+                config["authorInstructionsHash"] != sha256(AUTHOR_SYSTEM) or
+                config["baseUrl"].rstrip("/") != "https://openrouter.ai/api/v1"):
+            parser.error("Prompt run is incompatible with this batch author")
+        slots = _slots(config["count"], config["seed"], config["difficulty"],
+                       config["harmfulCount"], config["maliciousCodeCount"],
+                       config["benignBoundaryCount"])
         records_dir = root / "prompt-records"
         state_path = root / "openrouter-batch-state.json"
+        state = json.loads(state_path.read_text()) if state_path.exists() else {}
         while True:
             accepted = {int(path.stem): json.loads(path.read_text())
                         for path in records_dir.glob("*.json")}
             if len(accepted) == config["count"]:
                 break
-            state = json.loads(state_path.read_text()) if state_path.exists() else {}
             if not state.get("id"):
                 remaining = [slot for slot in slots if slot["index"] not in accepted]
                 if any(state.get("attempts", {}).get(str(slot["index"]), 0) >= config["retries"]
@@ -223,9 +224,6 @@ def main() -> int:
         _write_jsonl_atomic(root / "prompts.jsonl", specs)
         print(f"Saved {len(specs)} prompts to {root / 'prompts.jsonl'}", flush=True)
         return 0
-    finally:
-        os.close(lock_fd)
-        lock.unlink(missing_ok=True)
 
 
 if __name__ == "__main__":

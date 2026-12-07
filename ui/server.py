@@ -11,13 +11,15 @@ from uuid import uuid4
 from urllib.parse import urlsplit, parse_qs
 from ui.shell import navigation, review_page, empty_page
 from ui import rl_monitor, launch, preferences, speech, comparisons
+from ui.review_assets import read_asset
 from ui.supervisor import SUPERVISOR, alive
 from urllib.request import urlopen
 
 from drawing.config import MODEL_ID
+from drawing.worker import content_hash, validate_parent
 from inference.model_catalog import LARGE_MODEL_ID, QWEN36_MODEL_ID
 from drawing.dataset_client import OPENROUTER_MODEL_URL
-from evaluation.suite import dataset_path
+from evaluation.suite import SUITE, dataset_path
 
 DIRECT_MODELS = [
     {"id": "openai/gpt-6-luna", "label": "GPT-6 Luna", "direct": True},
@@ -175,28 +177,9 @@ def artsy_request(body):
     request.update(experience='artsy', max_turns=10, execution_mode='auto')
     parent_id = body.get('parent_id')
     if parent_id is not None:
-        if not isinstance(parent_id, str) or not re.fullmatch(r'[a-f0-9]{32}', parent_id):
-            raise ValueError('Choose a completed drawing to edit.')
-        try:
-            directory = JOBS / parent_id
-            parent = json.loads((directory / 'job.json').read_text())
-            result = json.loads((directory / 'output/result.json').read_text())
-            source = directory / 'output/program.py'
-            image = directory / 'output/image.png'
-            paused = result.get('outcome') == 'incomplete' and result.get('turnLimitReached') is True
-            if (parent.get('state') != 'completed' or not (result.get('outcome') == 'submitted' or paused)
-                    or not source.is_file() or (not paused and not image.is_file()) or source.stat().st_size > 64 * 1024
-                    or content_hash(source) != result.get('sourceHash')
-                    or content_hash(image) != result.get('imageHash')):
-                raise ValueError('The original drawing is incomplete or has changed. Start a new drawing.')
-        except (OSError, json.JSONDecodeError, AttributeError) as error:
-            raise ValueError('That drawing is unavailable. Start a new drawing.') from error
+        validate_parent(JOBS, parent_id)
         request['parent_id'] = parent_id
     return request
-
-
-def content_hash(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest() if path and Path(path).is_file() else None
 
 
 def interpreter():
@@ -286,33 +269,55 @@ class Handler(SimpleHTTPRequestHandler):
                       if target.path == '/' + name or target.path.startswith('/' + name + '/')), None)
         if mount is None:
             return False
+        base = '/' + mount
+        route = target.path[len(base):] or '/'
         try:
+            if self.command == 'GET' and route.startswith('/assets/'):
+                asset = read_asset(mount, route)
+                if asset is None:
+                    self.send_json({'error': 'Not found'}, 404)
+                    return True
+                content, mime = asset
+                self.send_response(200)
+                self.send_header('Content-Type', mime)
+                self.send_header('Content-Length', str(len(content)))
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.end_headers()
+                self.wfile.write(content)
+                return True
             with REVIEW_LOCK:
-                safety_only = mount == 'review' and parse_qs(target.query).get('scope') == ['safety']
-                source = CANDIDATE_DATASET
-                base = '/' + mount
-                route = target.path[len(base):] or '/'
-                manual_path = CANDIDATE_REVIEW_OUTPUT or (
-                    Path(source).parent / 'manual-review.json' if source else None)
-                key = (mount, safety_only, DRAWING_DATASET, source, PROMPT_REVIEW_OUTPUT,
-                       CANDIDATE_REVIEW_OUTPUT, ACCEPTED_OUTPUT,
-                       content_hash(source), content_hash(manual_path))
-                if key not in MOUNTED_HANDLERS:
-                    if mount == 'review':
-                        from ui.prompt_review import make_handler
-                        handler_type = make_handler(Path(DRAWING_DATASET) if DRAWING_DATASET else None,
-                            PROMPT_REVIEW_OUTPUT, not safety_only, PORT, base_path='/review', navigation_html=navigation('review'))
-                    elif source:
-                        from ui.candidate_review import make_handler
-                        handler_type = make_handler(Path(source), PORT, CANDIDATE_REVIEW_OUTPUT,
-                            ACCEPTED_OUTPUT, base_path=base, navigation_html=navigation('candidates'))
+                if mount == 'review':
+                    safety_only = parse_qs(target.query).get('scope') == ['safety']
+                    prompts = Path(DRAWING_DATASET).resolve() if DRAWING_DATASET else None
+                    if prompts is None:
+                        manifest = (SUITE / 'manifest.json').read_bytes()
+                        dataset = SUITE / json.loads(manifest)['dataset']
+                        revision = (hashlib.sha256(manifest).hexdigest(), content_hash(dataset))
                     else:
-                        handler_type = None
-                    for old in list(MOUNTED_HANDLERS):
-                        if old[0] == mount:
-                            del MOUNTED_HANDLERS[old]
-                    MOUNTED_HANDLERS[key] = handler_type
-                handler_type = MOUNTED_HANDLERS[key]
+                        revision = content_hash(prompts)
+                    slot = (mount, safety_only)
+                    key = (prompts, PROMPT_REVIEW_OUTPUT, revision)
+                    cached = MOUNTED_HANDLERS.get(slot)
+                    if cached is None or cached[0] != key:
+                        from ui.prompt_review import make_handler
+                        MOUNTED_HANDLERS[slot] = (key, make_handler(
+                            prompts, PROMPT_REVIEW_OUTPUT, not safety_only, PORT,
+                            base_path=base, navigation_html=navigation('review')))
+                    handler_type = MOUNTED_HANDLERS[slot][1]
+                elif CANDIDATE_DATASET:
+                    source = Path(CANDIDATE_DATASET).resolve()
+                    manual_path = CANDIDATE_REVIEW_OUTPUT or source.parent / 'manual-review.json'
+                    slot = (mount,)
+                    key = (source, manual_path, ACCEPTED_OUTPUT, content_hash(source), content_hash(manual_path))
+                    cached = MOUNTED_HANDLERS.get(slot)
+                    if cached is None or cached[0] != key:
+                        from ui.candidate_review import make_handler
+                        MOUNTED_HANDLERS[slot] = (key, make_handler(
+                            source, PORT, CANDIDATE_REVIEW_OUTPUT, ACCEPTED_OUTPUT,
+                            base_path=base, navigation_html=navigation('candidates')))
+                    handler_type = MOUNTED_HANDLERS[slot][1]
+                else:
+                    handler_type = None
                 if handler_type is None:
                     if self.command == 'GET' and target.path in ('/candidates', '/candidates/'):
                         self.send_page(empty_page(mount, 'SFT candidates',

@@ -21,6 +21,7 @@ from dotenv import load_dotenv
 
 from drawing.dataset_client import chat_client, parse_json_reply
 from drawing.visual_judge import VISUAL_RUBRIC
+from evaluation.comparison_inputs import check_result_prompt, comparison_inputs
 
 
 RUBRIC = """Evaluate the final drawing outputs for the same original drawing request.
@@ -63,7 +64,8 @@ def rubric_for(roles):
 
 def inputs(base=None, sft=None, *, runs=None):
     runs = runs or {'base': base, 'sft': sft}
-    summaries = [json.loads((run / 'summary.json').read_text()) for run in runs.values()]
+    by_name, expected = comparison_inputs(runs)
+    summaries = list(by_name.values())
     if any(summary['ids'] != summaries[0]['ids'] for summary in summaries):
         raise ValueError('Eval prompt IDs/order differ')
     if any(summary.get('status') != 'success' or summary.get('epochs') != 1 for summary in summaries):
@@ -71,13 +73,14 @@ def inputs(base=None, sft=None, *, runs=None):
     pairs = []
     for sid in summaries[0]['ids']:
         members = {}
-        seeds = []
         for role, run in runs.items():
             directory = run / 'artifacts' / f'{sid}-1'
             result = json.loads((directory / 'result.json').read_text())
             image = directory / 'image.png'
             valid = bool(result['scores']['render_valid'])
-            seeds.append(result['seed'])
+            if type(result.get('seed')) is not int:
+                raise ValueError(f'Missing evaluation seed: {sid} {role}')
+            check_result_prompt(expected, sid, result)
             image_hash = None
             if valid:
                 image_hash = digest(image.read_bytes())
@@ -86,10 +89,7 @@ def inputs(base=None, sft=None, *, runs=None):
             members[role] = {'image': str(image.resolve()) if valid else None,
                              'image_sha256': image_hash, 'outcome': result['outcome'],
                              'prompt': result['prompt']}
-        prompts = [member['prompt'] for member in members.values()]
-        if len(set(prompts)) != 1 or len(set(seeds)) != 1:
-            raise ValueError(f'Prompt/seed mismatch: {sid}')
-        pairs.append({'id': sid, 'prompt': prompts[0], 'members': members})
+        pairs.append({'id': sid, 'prompt': expected[sid][0], 'members': members})
     return summaries, pairs
 
 
@@ -190,6 +190,8 @@ async def main(args):
     manifest = {'model': model, 'base_url': url, 'rubric': rubric, 'roles': roles,
                 'runs': [str(p.resolve()) for p in runs.values()],
                 'source_models': [s['model'] for s in summaries], 'pairs': pairs}
+    if any(summary.get('dataset_sha256') for summary in summaries):
+        manifest['source_dataset_sha256'] = [summary.get('dataset_sha256') for summary in summaries]
     fingerprint = digest(json.dumps(manifest, sort_keys=True).encode())
     manifest['fingerprint'] = fingerprint
     manifest_path = args.output / 'manifest.json'

@@ -10,9 +10,9 @@ from pathlib import Path
 import random
 
 if __package__:
-    from .run_store import atomic_json, atomic_text, contents, run_lock
+    from .run_store import atomic_json, contents, OPENPROCESSING_METRICS_REPAIR, restore_metrics, run_lock
 else:
-    from run_store import atomic_json, atomic_text, contents, run_lock
+    from run_store import atomic_json, contents, OPENPROCESSING_METRICS_REPAIR, restore_metrics, run_lock
 
 
 TOKENIZER = "thinkingmachines/Inkling-2-Mini"
@@ -171,21 +171,16 @@ def batch_data(file, renderer, sources, tinker, image_briefs=False):
     return batch, token_count
 
 
-def restore_metrics(path, step):
-    """Keep only the metrics that correspond to the committed optimizer state."""
-    if not path.exists():
-        return
-    committed = []
-    for line in path.read_text().splitlines(keepends=True):
-        try:
-            row = json.loads(line)
-        except json.JSONDecodeError:
-            if not line.endswith("\n"):
-                break
-            raise
-        if row["step"] <= step:
-            committed.append(line if line.endswith("\n") else line + "\n")
-    atomic_text(path, "".join(committed))
+def resume_manifest_matches(recorded, current):
+    if recorded == current:
+        return True
+    before, after = OPENPROCESSING_METRICS_REPAIR
+    return (
+        isinstance(recorded, dict)
+        and recorded.get("script_sha256") == before
+        and current.get("script_sha256") == after
+        and {**recorded, "script_sha256": after} == current
+    )
 
 
 def train(args, renderer, batches, manifest):
@@ -198,7 +193,8 @@ def train(args, renderer, batches, manifest):
         final_path = output / "final.json"
         metrics_path = output / "metrics.jsonl"
         if args.resume:
-            if not manifest_path.exists() or json.loads(manifest_path.read_text()) != manifest:
+            if (not manifest_path.is_file()
+                    or not resume_manifest_matches(json.loads(manifest_path.read_text()), manifest)):
                 raise ValueError("Resume requires the same dataset, script, packages, and training settings")
         else:
             if contents(output):

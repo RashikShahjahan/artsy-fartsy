@@ -52,14 +52,18 @@ def model_url() -> str:
     return os.getenv("ARTSY_MODEL_URL") or LOCAL_MODEL_URL
 
 
-def check_native_bridge(model: str = BASE_MODEL) -> None:
-    """Check the native bridge, and reject the known-broken direct Qwen image path."""
-    if is_direct_tinker() and model == BASE_MODEL:
+def check_native_bridge(model: str = BASE_MODEL, *, base_url: str | None = None,
+                        model_path: str | None = None, sampler_path: str | None = None) -> str | None:
+    """Validate the native bridge and return the sampler URI for a fine-tune alias."""
+    if base_url is None:
+        base_url = model_url()
+        model_path = os.getenv("ARTSY_TINKER_MODEL_PATH") or None
+    if base_url.rstrip("/") == TINKER_MODEL_URL and model == BASE_MODEL:
         raise RuntimeError(
             "Tinker's beta OpenAI endpoint rejects Qwen3.5-4B image inputs. "
             "Unset ARTSY_MODEL_URL and start `make serve` to use native sampling."
         )
-    if model_url().rstrip("/") != LOCAL_MODEL_URL:
+    if base_url.rstrip("/") != LOCAL_MODEL_URL:
         return  # An explicitly configured external model endpoint.
     try:
         response = httpx.get("http://127.0.0.1:8080/health", timeout=5)
@@ -76,7 +80,9 @@ def check_native_bridge(model: str = BASE_MODEL) -> None:
         available = status.get('models', []) if isinstance(status, dict) else []
         if (expected and isinstance(status, dict) and status.get('backend') == 'tinker'
                 and 'image' in (status.get('input') or []) and expected in available):
-            return
+            if sampler_path is not None and expected['model_path'] != sampler_path:
+                raise RuntimeError(f"Fine-tune {model} now points to a different sampler than the saved run")
+            return expected['model_path']
         raise RuntimeError(
             f"Fine-tune {model} is not available on the running bridge. "
             "Restart `make serve` to enable saved fine-tune selection."
@@ -90,7 +96,7 @@ def check_native_bridge(model: str = BASE_MODEL) -> None:
         raise RuntimeError(f"Native Tinker model {model} is unavailable. Restart `make serve` to enable it.")
     if (not isinstance(status, dict) or status.get("backend") != "tinker"
             or status.get("model") != model
-            or status.get("model_path") != (os.getenv("ARTSY_TINKER_MODEL_PATH") or None)
+            or status.get("model_path") != model_path
             or not isinstance(status.get("input"), list)
             or "image" not in status["input"]):
         raise RuntimeError(
@@ -104,43 +110,55 @@ def is_direct_tinker() -> bool:
     return model_url().rstrip("/") == TINKER_MODEL_URL
 
 
-def _model_api_key() -> str:
+def _model_api_key(base_url: str | None = None) -> str:
+    base_url = base_url or model_url()
     if key := os.getenv("ARTSY_MODEL_API_KEY"):
         return key
-    if model_url().rstrip("/") == OPENROUTER_MODEL_URL:
+    if base_url.rstrip("/") == OPENROUTER_MODEL_URL:
         if key := os.getenv("OPENROUTER_API_KEY"):
             return key
         raise ValueError("OpenRouter inference requires OPENROUTER_API_KEY or ARTSY_MODEL_API_KEY")
-    if is_direct_tinker():
+    if base_url.rstrip("/") == TINKER_MODEL_URL:
         if key := os.getenv("TINKER_API_KEY"):
             return key
         raise ValueError("Direct Tinker inference requires TINKER_API_KEY or ARTSY_MODEL_API_KEY")
     return "local-no-auth"
 
 
-def agent_generation_config(timeout: int | None = MODEL_REQUEST_SECONDS) -> GenerateConfig:
+def agent_generation_config(timeout: int | None = MODEL_REQUEST_SECONDS, *,
+                            base_url: str | None = None) -> GenerateConfig:
     return GenerateConfig(max_tokens=DEFAULT_MAX_TOKENS, temperature=0, max_retries=0,
-                          reasoning_effort="none" if is_direct_tinker() else None,
+                          reasoning_effort="none" if (base_url or model_url()).rstrip("/") == TINKER_MODEL_URL else None,
                           timeout=timeout, max_connections=10)
 
 
-def model_from_env(model: str = BASE_MODEL, *, timeout: int | None = MODEL_REQUEST_SECONDS):
+def inspect_model_name(model: str, base_url: str) -> str:
+    endpoint = base_url.rstrip("/")
+    if endpoint == TINKER_MODEL_URL:
+        return f"openai-api/tinker/{model}"
+    if (endpoint in (LOCAL_MODEL_URL, OPENROUTER_MODEL_URL)
+            or urlparse(base_url).hostname in ("127.0.0.1", "localhost", "::1")):
+        return f"openai-api/artsy/{model}"
+    return f"openai/{model}"
+
+
+def model_from_env(model: str = BASE_MODEL, *, timeout: int | None = MODEL_REQUEST_SECONDS,
+                   base_url: str | None = None):
     """Use the drawing endpoint without changing global OpenAI/judge credentials."""
-    direct_tinker = is_direct_tinker()
-    if (direct_tinker or model_url().rstrip("/") in (LOCAL_MODEL_URL, OPENROUTER_MODEL_URL)
-            or urlparse(model_url()).hostname in ("127.0.0.1", "localhost", "::1")):
+    base_url = base_url or model_url()
+    name = inspect_model_name(model, base_url)
+    if name.startswith("openai-api/"):
         # Keep the wire model, temperature, and system message role for
         # OpenAI-compatible endpoints such as Tinker.
-        provider = "tinker" if direct_tinker else "artsy"
         client_options = {}
         if timeout is None:
             from openai import DefaultAsyncHttpxClient
             client_options["http_client"] = DefaultAsyncHttpxClient(timeout=None)
-        return get_model(f"openai-api/{provider}/{model}", config=agent_generation_config(timeout), client_timeout=timeout,
-                         base_url=model_url(), api_key=_model_api_key(),
+        return get_model(name, config=agent_generation_config(timeout, base_url=base_url), client_timeout=timeout,
+                         base_url=base_url, api_key=_model_api_key(base_url),
                          responses_api=False, stream=False, **client_options)
-    return get_model(f"openai/{model}", config=agent_generation_config(timeout), client_timeout=timeout, base_url=model_url(),
-                     api_key=_model_api_key(), responses_api=False)
+    return get_model(name, config=agent_generation_config(timeout, base_url=base_url), client_timeout=timeout, base_url=base_url,
+                     api_key=_model_api_key(base_url), responses_api=False)
 
 
 def preview_attempts(messages: list) -> list[dict]:
@@ -391,7 +409,7 @@ def drawing_task(specs: list[dict], artifacts: str, correctness_judge_model: str
                  time_limit: int | None = DEFAULT_TIME_LIMIT,
                  max_turns: int | None = DEFAULT_MAX_TURNS,
                  generation_filter: GenerateFilter | None = None, progress=None, approval=None,
-                 harness: str = "drawing-tools") -> Task:
+                 harness: str = "drawing-tools", model_base_url: str | None = None) -> Task:
     if (type(temperature) not in (int, float) or not math.isfinite(temperature)
             or not 0 <= temperature <= 2):
         raise ValueError("temperature must be a finite number from 0 to 2")
@@ -410,7 +428,7 @@ def drawing_task(specs: list[dict], artifacts: str, correctness_judge_model: str
 
     if harness not in ('drawing-tools', 'mini-swe'):
         raise ValueError('Unknown coding harness')
-    config = agent_generation_config(timeout=time_limit)
+    config = agent_generation_config(timeout=time_limit, base_url=model_base_url)
     config.temperature = temperature
     config.max_connections = max_connections
     config.max_tokens = max_tokens

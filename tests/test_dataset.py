@@ -18,6 +18,7 @@ from drawing.judges import JUDGE_MAX_TOKENS, parse_correctness_judgment, parse_s
 from drawing.dataset_client import chat_client, parse_json_reply
 from drawing.dataset_specs import compact_json, sha256, validate_specs
 from drawing.remove_splits import remove_splits
+from training.process_lock import directory_lock
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -199,7 +200,8 @@ class SplitMigrationTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "locked"):
             remove_splits(self.root)
         self.assertEqual(lock.read_text(), "active")
-        self.assertFalse((self.root / ".generation.lock").exists())
+        with directory_lock(self.root / ".generation.lock", "Dataset"):
+            pass
 
 
 class ToolTeacher:
@@ -304,14 +306,17 @@ class DatasetGenerationTests(unittest.IsolatedAsyncioTestCase):
             try:
                 await asyncio.Event().wait()
             finally:
-                self.assertTrue((self.output / '.generation.lock').exists())
+                with self.assertRaisesRegex(RuntimeError, 'locked'):
+                    with directory_lock(self.output / '.generation.lock', 'Dataset'):
+                        pass
                 cancelled.set()
 
         with patch('drawing.dataset._candidate', candidate):
             with self.assertRaisesRegex(ValueError, 'worker failed'):
                 await asyncio.wait_for(generate_dataset({**self.options(None), 'specs': specs, 'workers': 2}), 2)
         self.assertTrue(cancelled.is_set())
-        self.assertFalse((self.output / '.generation.lock').exists())
+        with directory_lock(self.output / '.generation.lock', 'Dataset'):
+            pass
 
     async def test_native_tools_preview_pixels_export_and_loss_mask(self):
         from training.data import convert_record
@@ -358,9 +363,9 @@ class DatasetGenerationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(teacher.messages), 5)
         with self.assertRaisesRegex(ValueError, 'configuration changed'):
             await generate_dataset({**options, 'candidates': 2})
-        (self.output/'.generation.lock').write_text('active')
-        with self.assertRaisesRegex(RuntimeError, 'locked'):
-            await generate_dataset(options)
+        with directory_lock(self.output / '.generation.lock', 'Dataset'):
+            with self.assertRaisesRegex(RuntimeError, 'locked'):
+                await generate_dataset(options)
 
     async def test_submission_on_twelfth_turn_accepted_and_thirteenth_not_requested(self):
         from training.data import convert_record

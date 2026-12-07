@@ -1,10 +1,11 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { get } from '@vercel/blob';
 import { start } from 'workflow/api';
+import { HookConflictError, WorkflowRuntimeError, WorkflowWorldError } from 'workflow/errors';
 import { draw } from '@/workflows/drawing';
 import { cleanup } from '@/workflows/steps';
 import { trustedOrigin } from '@/lib/proxy';
-import { create, history, job, patch, publicJob, redis } from '@/lib/server/store';
+import { beginDispatch, failDispatch, history, job, patch, publicJob, reserve, type Job } from '@/lib/server/store';
 import { session } from '@/lib/server/session';
 import { isActive, RUN_ID } from '@/lib/types';
 
@@ -26,6 +27,38 @@ async function body(request: Request) {
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
+function lacksStartHooks(error: unknown) {
+  if (!WorkflowWorldError.is(error) || error.code !== 'WORLD_CONTRACT_ERROR') return false;
+  // The SDK shares this code with errors that can happen after queueing.
+  if (!error.message.endsWith(' No run was created.')) return false;
+  return [
+    'start({ experimental_hook }) requires a World that supports atomic start Hooks',
+    'start({ experimental_hook: { experimental_minRetention } }) requires a World that supports Hook retention',
+    'start({ experimental_hook }) requires spec version ',
+  ].some(prefix => error.message.startsWith(prefix));
+}
+async function dispatch(value: Job) {
+  if (!await beginDispatch(value)) return;
+  try {
+    try {
+      await start(draw, [value.id, value.owner], {
+        experimental_hook: { token: `artsy-drawing:${value.id}`, experimental_minRetention: '1h' },
+      });
+    } catch (error) {
+      if (!lacksStartHooks(error)) throw error;
+      // Redis still admits only one workflow to start paid work on older Worlds.
+      await start(draw, [value.id, value.owner]);
+    }
+  } catch (error) {
+    if (HookConflictError.is(error)) return;
+    // A transport failure can mean Workflow accepted the start. The next poll
+    // reuses the token where supported. The worker claims the job before drawing.
+    if (WorkflowRuntimeError.is(error) && error.message.startsWith("'start' received an invalid workflow function.")) {
+      await failDispatch(value);
+    }
+    console.error('Drawing workflow start could not be confirmed', value.id, error);
+  }
+}
 async function handle(request: Request, context: { params: Promise<{ path: string[] }> }) {
   const path = (await context.params).path.join('/');
   if (request.method === 'POST' && !trustedOrigin(request.headers.get('origin'), request.headers.get('host'))) return json({ error: 'Untrusted request origin.' }, 403);
@@ -41,19 +74,20 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
         const parent = await job(input.parent_id);
         if (!parent || parent.owner !== owner || parent.state !== 'completed' || !parent.files?.['program.py']) return json({ error: 'That drawing is unavailable for editing.' }, 400);
       }
-      const id = randomBytes(16).toString('hex');
-      const lock = `artsy:active:${owner}`;
-      if (!(await redis().set(lock, id, { nx: true, ex: 1200 }))) return json({ error: 'A drawing is already running.' }, 409);
-      try {
-        await create({ id, owner, state: 'queued', prompt: input.prompt.trim(), ...(input.parent_id ? { parent_id: input.parent_id } : {}), createdAt: Date.now() });
-        const run = await start(draw, [id]);
-        await patch(id, { runId: run.runId });
-        return json({ id }, 202);
-      } catch (error) {
-        await patch(id, { state: 'failed' });
-        await redis().del(lock);
-        throw error;
+      const requestId = request.headers.get('Idempotency-Key');
+      if (requestId !== null && !RUN_ID.test(requestId)) return json({ error: 'Invalid drawing request ID.' }, 400);
+      const id = requestId
+        ? createHash('sha256').update(`${owner}:${requestId}`).digest('hex').slice(0, 32)
+        : randomBytes(16).toString('hex');
+      const value: Job = { id, owner, state: 'queued', prompt: input.prompt.trim(), parent_id: input.parent_id, createdAt: Date.now(), dispatchAfter: 0 };
+      const reservation = await reserve(value);
+      if (reservation === 0) return json({ error: 'A drawing is already running.' }, 409);
+      const saved = reservation === 1 ? value : await job(id);
+      if (!saved || saved.owner !== owner || saved.prompt !== value.prompt || saved.parent_id !== value.parent_id) {
+        return json({ error: 'This drawing request ID is already in use.' }, 409);
       }
+      await dispatch(saved);
+      return json({ id }, 202);
     }
     const match = /^runs\/([a-f0-9]{32})(?:\/(image\.png|program\.py|trace\.json|preview-\d+-\d+\.png|cancel))?$/.exec(path);
     if (!match) return json({ error: 'Not found.' }, 404);
@@ -68,7 +102,13 @@ async function handle(request: Request, context: { params: Promise<{ path: strin
       return json({ id, state: 'cancelled' });
     }
     if (request.method !== 'GET' || artifact === 'cancel') return json({ error: 'Not found.' }, 404);
-    if (!artifact) return json(publicJob(value));
+    if (!artifact) {
+      if (value.state === 'queued' && value.dispatchAfter !== undefined) {
+        await dispatch(value);
+        return json(publicJob(await job(id) || value));
+      }
+      return json(publicJob(value));
+    }
     const file = value.files?.[artifact];
     if (!file) return json({ error: 'Artifact not found.' }, 404);
     const result = await get(file, { access: 'private' });

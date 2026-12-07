@@ -17,6 +17,7 @@ MAX_SOURCE_BYTES = 65_536
 MAX_PNG_BYTES = 8 * 1024 * 1024
 MIN_ADHERENCE = 4
 REWARD_VERSION = "p5js-reliability-v3"
+CODE_REWARD_VERSION = "p5js-reliability-code-v1"
 
 @dataclass(frozen=True)
 class AdherenceJudgment:

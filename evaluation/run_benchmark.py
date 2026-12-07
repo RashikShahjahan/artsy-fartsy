@@ -13,7 +13,7 @@ import httpx
 from dotenv import load_dotenv
 
 from .benchmark import digest, prepare, report, write_json
-from .suite import ROOT, SUITE, dataset_path, suite
+from .suite import ROOT, SNAPSHOT, SUITE, load_suite_inputs
 
 
 def selected_models(requested, catalog):
@@ -71,13 +71,15 @@ def main():
     args = parser.parse_args()
     if args.max_samples < 1:
         parser.error('Concurrency must be positive')
-    manifest, items = suite(args.suite)
+    manifest, items, dataset = load_suite_inputs(args.suite)
     from ui.prompt_review import validate_review
+    approval_record = None
     if args.approval is not None or manifest.get('status') != 'validated':
         approval = args.approval or ROOT/'eval-results/dataset-review/approval.json'
         if not approval.is_file():
             raise ValueError('This suite needs a saved dataset approval; pass --approval after prompt review')
-        validate_review(json.loads(approval.read_text()), manifest, items, require_approval=True)
+        approval_record = json.loads(approval.read_text())
+        validate_review(approval_record, manifest, items, require_approval=True)
     load_dotenv(ROOT/'.env')
     if args.dry_run:
         from inference.model_catalog import model_catalog
@@ -107,15 +109,23 @@ def main():
             'source_sha256': {p: digest((ROOT/p).read_bytes()) for p in (
                 'evaluation/evaluate.py', 'evaluation/harness.py', 'evaluation/host_agent.py', 'evaluation/mini_agent.py', 'drawing/mini_agent.py',
                 'drawing/mini_session.py', 'evaluation/mini.yaml',
-                'drawing/judges.py', 'evaluation/benchmark.py', 'evaluation/run_benchmark.py', 'evaluation/suite.py')}}
+                'drawing/judges.py', 'evaluation/benchmark.py', 'evaluation/run_benchmark.py',
+                'evaluation/run_plan.py', 'evaluation/suite.py')}}
     if args.dry_run:
         print(json.dumps(plan, indent=2))
         return 0
+    args.output = args.output.resolve()
     args.output.mkdir(parents=True, exist_ok=False)
+    snapshot = args.output / SNAPSHOT
+    snapshot.mkdir()
+    (snapshot / 'dataset.jsonl').write_bytes(dataset)
+    write_json(snapshot / 'manifest.json', manifest)
+    if approval_record is not None:
+        write_json(snapshot / 'approval.json', approval_record)
     write_json(args.output/'run-plan.json', plan)
     exits = {}
     for name, model in selected.items():
-        command = [sys.executable, '-m', 'evaluation.evaluate', '--dataset', str(dataset_path(args.suite)),
+        command = [sys.executable, '-m', 'evaluation.evaluate', '--dataset', str(snapshot / 'dataset.jsonl'),
                    '--harness', args.harness, '--model', model, '--output', str(args.output/name), '--max-samples', str(args.max_samples),
                    '--max-tokens', str(args.max_tokens or 0), '--token-limit', str(args.token_limit or 0),
                    '--time-limit', str(args.time_limit or 0), '--max-turns', str(args.max_turns),
@@ -131,7 +141,7 @@ def main():
             continue
         folder = args.output/'comparisons'/f'{reference}-vs-{candidate}'
         prepare(SimpleNamespace(base=args.output/reference, sft=args.output/candidate,
-            reference_name=reference, candidate_name=candidate, suite=args.suite, output=folder/'review'))
+            reference_name=reference, candidate_name=candidate, output=folder/'review'))
         report(SimpleNamespace(packet=folder/'review', labels=None, output=folder/'report.json'))
         comparisons.append({'reference': reference, 'candidate': candidate,
                             'report': str((folder/'report.json').relative_to(args.output))})
