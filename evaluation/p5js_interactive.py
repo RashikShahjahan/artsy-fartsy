@@ -1,4 +1,4 @@
-"""Pi p5.js draft, preview and revision episodes for Inspect."""
+"""Open-ended Pi p5.js episodes for Inspect."""
 import asyncio
 import base64
 from functools import partial
@@ -13,7 +13,6 @@ from inspect_ai.dataset import Sample
 from inspect_ai.model import ChatMessageSystem, ChatMessageUser, ContentImage, ContentText, GenerateConfig, get_model
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
-from inspect_ai.tool import ToolResult, tool
 from inspect_ai.util import TokenLimit, sample_limits
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,15 +28,22 @@ from training.p5js_revision import Submission, capture_submission
 
 BENCHMARK = ROOT / "evaluation/abstract-p5js-target-v1"
 DEFAULT_TOKEN_LIMIT = 32_768
-REVISION_INSTRUCTIONS = """Use your workspace tools as needed. Call mcp__tools__preview whenever you want to see
-the current first frame or render error. You may edit and preview repeatedly.
-Save your finished artwork in sketch.js. When you finish or exhaust your token
-budget, the current contents of that file are graded."""
+REVISION_INSTRUCTIONS = """Use the workspace tools as needed in any order. To preview the first frame, run
+this command with bash, then use read to open frame.png:
+
+python /opt/artsy/render.py --artsy-size --seed {seed} < sketch.js > frame.png
+
+Render errors appear in the bash output. You may finish whenever you are ready.
+When you finish or exhaust your token budget, the saved sketch.js is graded."""
 
 CONTRACT = """Create text-free abstract art as a single self-contained static p5.js 1.11.3
 global-mode sketch. Write /home/artsy/sketch.js. In setup() call pixelDensity(1)
 and createCanvas(1920, 1200). The renderer captures the first draw frame.
 """ + REVISION_INSTRUCTIONS
+
+
+def interactive_input(brief: str, seed: int) -> str:
+    return f"{brief}\n\n{CONTRACT.format(seed=seed)}"
 
 
 def frame_url(png: bytes) -> str:
@@ -63,9 +69,6 @@ def record(submission: Submission) -> dict:
 
 async def current_sketch(state: TaskState, image: str) -> dict:
     source, error = await read_submission()
-    previous = state.store.get("last_preview")
-    if previous is not None and error is None and previous["source"] == source:
-        return previous
     submission = await capture_submission(state.metadata["brief"], state.metadata["seed"],
                                           partial(render_sketch, image=image), source, error)
     return record(submission)
@@ -74,18 +77,6 @@ async def current_sketch(state: TaskState, image: str) -> dict:
 @solver
 def revision_loop(image: str) -> Solver:
     async def solve(state: TaskState, generate: Generate) -> TaskState:
-        @tool(parallel=False)
-        def preview():
-            async def execute() -> ToolResult:
-                """Show the first frame of the current sketch.js, or its render diagnostic."""
-                snapshot = await current_sketch(state, image)
-                state.store.set("last_preview", snapshot)
-                if snapshot["frame"] is not None:
-                    return [ContentText(text="First frame of the current sketch."), ContentImage(image=snapshot["frame"])]
-                line = f" (sketch.js line {snapshot['sketch_line']})" if snapshot["sketch_line"] else ""
-                return f"{snapshot['status']}{line}: {snapshot['detail']}"
-            return execute
-
         # Concurrent Pi requests share this sample's output budget.
         # Meter each result before sizing the next request.
         model_lock = asyncio.Lock()
@@ -102,7 +93,7 @@ def revision_loop(image: str) -> Solver:
         budget_prompt = None
         if state.token_limit is not None and state.token_limit_type == "output":
             budget_prompt = f"You have {state.token_limit:,} generated tokens across all model calls for this brief."
-        artist = pi_artist(preview(), budgeted_generate, budget_prompt)
+        artist = pi_artist(budgeted_generate, budget_prompt)
         state = await as_solver(artist)(state, generate)
         state.store.set("final", await current_sketch(state, image))
         return state
@@ -177,7 +168,7 @@ def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int 
         if type(render_seed) is not int or not 0 <= render_seed < 2**32:
             raise ValueError(f"Invalid render seed on line {index + 1}")
         ids.add(ident)
-        samples.append(Sample(id=ident, input=f"{brief}\n\n{CONTRACT}",
+        samples.append(Sample(id=ident, input=interactive_input(brief, render_seed),
                               metadata={"brief": brief, "seed": render_seed}))
     if not samples:
         raise ValueError("At least one art brief is required")
@@ -203,7 +194,8 @@ def p5js_interactive_200(image: str, token_limit: int = DEFAULT_TOKEN_LIMIT) -> 
         metadata = {key: row[key] for key in ("seed", "visual_family", "target_algorithm_family", "prompt_mode")}
         samples.append(Sample(
             id=row["id"],
-            input=prompt + "Write the complete JavaScript to /home/artsy/sketch.js.\n" + REVISION_INSTRUCTIONS,
+            input=prompt + "Write the complete JavaScript to /home/artsy/sketch.js.\n"
+            + REVISION_INSTRUCTIONS.format(seed=row["seed"]),
             metadata={**metadata, "brief": row["prompt"]},
         ))
     if len(samples) != 200 or len({sample.id for sample in samples}) != 200:

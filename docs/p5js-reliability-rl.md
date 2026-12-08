@@ -2,11 +2,11 @@
 
 ## Interactive Pi environment
 
-Pi receives an art brief and an empty workspace. It can use its sandbox tools to write and edit `/home/artsy/sketch.js`, and call `mcp__tools__preview` whenever it wants to inspect the first frame or a sketch error. Previews and final rendering use the same per-brief seed.
+Pi receives an art brief and an empty workspace. It chooses when to use its built-in tools and when to finish. It can write or edit `/home/artsy/sketch.js`, run the seeded renderer with `bash`, and open the resulting PNG with `read`. The brief includes the render command and seed. Errors appear in shell output.
 
 Each episode has a default budget of 32,768 artist output tokens, including reasoning and tool calls. Set `-T token_limit=65536` to change it. Pi can finish early. When it finishes or reaches the budget, the grader reads the current saved file. A preview is optional. An edit made after the last preview is the version that counts.
 
-A missing, invalid, or failed sketch earns −1. An exactly uniform frame earns 0. For other frames, the image judge sees the brief and final PNG and awards visible adherence on the existing 0–4 rubric. The terminal reward is that score divided by four. The judge runs outside the artist’s budget. Worker failures retry the same source once. An unresolved worker or grading error fails the sample. Inspect records preview tool calls and the final source and frame used for scoring.
+A missing, invalid, or failed sketch earns −1. An exactly uniform frame earns 0. For other frames, the image judge sees the brief and final PNG and awards visible adherence on the existing 0–4 rubric. The terminal reward is that score divided by four. The judge runs outside the artist’s budget. Worker failures retry the same source once. An unresolved worker or grading error fails the sample. Inspect records the artist’s tool calls and the final source and frame used for scoring. The grader independently renders the saved source with the per-brief seed.
 
 From the repository root on rashik-dev, use the Inspect environment with `TINKER_API_KEY` configured. The example runs one base-model episode using a frozen brief. Set `--model` to the artist and `--model-role grader=...` to the vision-capable grader.
 
@@ -23,7 +23,26 @@ docker compose -f evaluation/p5js-interactive-compose.yaml build
 
 The integration tests use scripted responses with the real Pi binary and renderer. Run `P5JS_PI_TEST_IMAGE="$image" .eval-venv/bin/python -m unittest evaluation.test_p5js_interactive` after building the agent image.
 
-Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt paths resolve from the repository root. The environment produces scored episodes for inspection. The existing one-turn GRPO trainer has its own rollout format.
+Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt paths resolve from the repository root. The environment produces scored episodes for inspection.
+
+## Interactive GRPO
+
+Run from the repository root on `rashik-dev` in tmux. The following command starts with base Inkling-2-Mini on the free tier. It collects four independent Pi episodes per training brief and applies one group-relative update. The 200 frozen evaluation briefs are excluded by ID and normalized brief text.
+
+```sh
+uv sync --project training/inkling --locked --extra pi
+py=training/inkling/.venv/bin/python
+export TINKER_BASE_URL=https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1
+image=$("$py" -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
+docker compose -f evaluation/p5js-interactive-compose.yaml build
+"$py" -m training.p5js_pi_grpo \
+  --prompts training/p5js-runtime-pilot/briefs.jsonl --groups 4 --group-size 4 \
+  --image "$image" --run-dir checkpoints/p5js-pi-grpo-base-step1
+```
+
+Every draw for a brief shares its render seed. Each draw has an independent policy sampling seed and a 32,768-token output budget. The terminal image reward supplies the group-relative advantage to every sampled artist turn. The loss uses the sampler's actual token IDs and behavior log probabilities and preserves the full text and image context for each call. Shell output, PNG inputs and grader responses have zero direct loss. Each episode has equal weight. The frozen starting policy supplies the per-turn KL reference.
+
+Use `--no-update` to collect and inspect rollouts first. Rerunning in the same directory reuses completed episodes. `final.json` records the training and sampler checkpoints. For a new update starting from a previous checkpoint, pass its `--parent-final`, a fresh output directory and the next batch of training briefs. Each invocation uses its starting weights as its KL reference.
 
 ## Runtime-only pilot from the double-pass 2k SFT
 
@@ -107,7 +126,7 @@ Compare each candidate with its frozen SFT parent on held-out briefs using match
 3. **Human visual preference** compares anonymous matched outputs with the model identity and adherence score hidden. Include ties and the number of briefs on which both rendered. Check for repeated safe compositions or lost detail, including on formerly reliable prompt families.
 4. **Decision:** prefer a checkpoint that improves first-attempt usable frames and preserves the reviewer's preference within a tolerance agreed before seeing results. If the gain comes mainly from a generic motif that earns 4/4, revisit the verifier before continuing training.
 
-A repair policy is a separate follow-up if interactive use becomes a goal. Give it one failed submission and one concise diagnostic, then allow one replacement. Measure recovery conditional on initial failure and report first-attempt success separately. The existing single-turn benchmark directly measures the initial-submission policy.
+The single-turn benchmark measures initial submissions. Use the interactive Pi task above to measure the final saved sketch after autonomous tool use.
 
 ## Using the environment
 

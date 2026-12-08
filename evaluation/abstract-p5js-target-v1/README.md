@@ -22,7 +22,7 @@ The manifest records the training and evaluation file hashes and lexical checks 
 
 ## Interactive Pi evaluation
 
-The Inspect task `p5js_interactive_200` runs one token-budgeted Pi episode per frozen brief. It verifies the JSONL against the benchmark manifest and preserves all 200 case IDs, their order, render seeds, and art instructions. It replaces the final sentence about returning JavaScript with the Pi file and preview instructions. Family and prompt-mode labels stay in the sample metadata. The artist may edit and preview repeatedly. The terminal score grades the saved file when the artist finishes or uses its output budget. The default is 32,768 generated tokens per brief. Override it with `-T token_limit=65536`.
+The Inspect task `p5js_interactive_200` runs one token-budgeted Pi episode per frozen brief. It verifies the JSONL against the benchmark manifest and preserves all 200 case IDs, their order, render seeds, and art instructions. It replaces the final sentence about returning JavaScript with the Pi file and preview instructions. Family and prompt-mode labels stay in the sample metadata. The artist chooses when to write, render with bash, inspect a PNG with Pi’s built-in read tool, or finish. The terminal score grades the saved file when the artist finishes or uses its output budget. The default is 32,768 generated tokens per brief. Override it with `-T token_limit=65536`.
 
 From `~/artsy-fartsy` on `rashik-dev`, use the pinned Inspect environment and configured Tinker credentials. Run the full evaluation in tmux.
 

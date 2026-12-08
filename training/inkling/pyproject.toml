@@ -12,3 +12,7 @@ dependencies = [
     "transformers==5.5.4",
     "torchvision==0.29.1",
 ]
+
+[project.optional-dependencies]
+# Inspect 0.3.283 imports acp.helpers, supplied by the 0.12 API.
+pi = ["inspect-ai==0.3.283", "inspect-swe==0.2.72", "agent-client-protocol==0.12.1"]

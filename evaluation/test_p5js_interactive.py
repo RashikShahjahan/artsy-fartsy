@@ -20,6 +20,8 @@ from training.p5js_revision import capture_submission
 
 
 SKETCH = "function setup(){pixelDensity(1);createCanvas(1920,1200);background(240);circle(960,600,400);}"
+SEED = 73
+RENDER_COMMAND = f"python /opt/artsy/render.py --artsy-size --seed {SEED} < sketch.js > frame.png"
 
 
 class FrozenBenchmarkTests(unittest.TestCase):
@@ -40,7 +42,9 @@ class FrozenBenchmarkTests(unittest.TestCase):
                 original, delivery = row["user_prompt"].rsplit(". ", 1)
                 self.assertEqual(delivery, "Return only the complete JavaScript.")
                 self.assertTrue(sample.input.startswith(original + ". Write the complete JavaScript"))
-                self.assertIn("preview repeatedly", sample.input)
+                self.assertIn(f"--artsy-size --seed {row['seed']} < sketch.js > frame.png", sample.input)
+                self.assertIn("use read to open frame.png", sample.input)
+                self.assertIn("finish whenever you are ready", sample.input)
 
     def test_changed_dataset_fails_before_an_episode_starts(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -69,10 +73,11 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
             await capture_submission("Three rings", 19, render, SKETCH)
         self.assertEqual(render.await_count, 2)
 
-    async def test_final_uses_latest_file_even_if_it_breaks_a_good_preview(self):
+    async def test_final_renders_independently_of_a_preview_and_uses_the_latest_source(self):
         frame = io.BytesIO()
         Image.new("RGB", (1920, 1200), "white").save(frame, "PNG")
-        render = AsyncMock(side_effect=[frame.getvalue(), SketchFailure("browser_exception", "Missing helper")])
+        png = frame.getvalue()
+        render = AsyncMock(side_effect=[png, png, SketchFailure("browser_exception", "Missing helper")])
         state = SimpleNamespace(metadata={"brief": "One circle", "seed": 97}, store=Store())
         with (patch("evaluation.p5js_interactive.render_sketch", render),
               patch("evaluation.p5js_interactive.read_submission", AsyncMock(side_effect=[
@@ -80,40 +85,53 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
               ]))):
             preview = await current_sketch(state, "image")
             state.store.set("last_preview", preview)
-            self.assertIs(await current_sketch(state, "image"), preview)
+            self.assertEqual(await current_sketch(state, "image"), preview)
+            self.assertEqual(render.await_count, 2)
             score = await revision_reward("image")(state, Target(""))
         self.assertEqual(score.value, -1)
-        self.assertEqual([call.args for call in render.await_args_list], [(SKETCH, 97), ("bad()", 97)])
+        self.assertEqual([call.args for call in render.await_args_list], [(SKETCH, 97)] * 2 + [("bad()", 97)])
 
 
 @unittest.skipUnless(os.getenv("P5JS_PI_TEST_IMAGE"), "requires the pinned server renderer and Pi")
 class PiSmokeTest(unittest.TestCase):
-    def test_artist_can_preview_repeatedly_and_finish_in_plain_language(self):
+    def test_artist_can_read_multiple_frames_and_finish_with_an_unpreviewed_edit(self):
+        replacement = SKETCH.replace("400", "420")
         seen = []
+
         def artist(messages, tools, choice, config):
-            names = {tool.name for tool in tools}
-            if seen:
-                self.assertTrue(any(isinstance(part, ContentImage) for message in messages
-                                    if isinstance(message.content, list) for part in message.content))
-            if len(seen) < 3:
-                self.assertIn("bash", names)
-                preview, = [name for name in names if name.endswith("preview")]
-                seen.append("preview")
-                return ModelOutput.for_tool_call("artist", preview, {})
-            seen.append("done")
+            step = len(seen)
+            seen.append(step)
+            images = [part for message in messages if isinstance(message.content, list)
+                      for part in message.content if isinstance(part, ContentImage)]
+            self.assertEqual(len(images), (0, 0, 1, 1, 2, 2)[step])
+            if step == 0:
+                self.assertTrue(any(RENDER_COMMAND in message.text for message in messages))
+            if step in (0, 2):
+                return ModelOutput.for_tool_call("artist", "bash", {"command": RENDER_COMMAND})
+            if step in (1, 3):
+                return ModelOutput.for_tool_call("artist", "read", {"path": "frame.png"})
+            if step == 4:
+                return ModelOutput.for_tool_call("artist", "write", {"path": "sketch.js", "content": replacement})
             return ModelOutput.from_content("artist", "The circle is finished.")
 
         sample = self.run_episode(artist, SKETCH)
-        self.assertEqual(seen, ["preview"] * 3 + ["done"])
-        self.assertEqual(sample.store["final"]["image_sha256"], sample.store["last_preview"]["image_sha256"])
+        self.assertEqual(seen, list(range(6)))
+        self.assertEqual(sample.store["final"]["source"], replacement)
+        self.assertNotIn("last_preview", sample.store)
 
     def test_exhausted_output_budget_scores_saved_file_without_a_preview(self):
+        replacement = SKETCH.replace("400", "420")
         caps = []
+
         def artist(messages, tools, choice, config):
             caps.append(config.max_tokens)
-            self.assertLessEqual(len(caps), 2)
-            count = 18 if len(caps) == 1 else 12
-            output = ModelOutput.for_tool_call("artist", "read", {"path": "/home/artsy/sketch.js"})
+            if len(caps) == 1:
+                output = ModelOutput.for_tool_call("artist", "read", {"path": "sketch.js"})
+                count = 18
+            else:
+                self.assertEqual(len(caps), 2)
+                output = ModelOutput.for_tool_call("artist", "write", {"path": "sketch.js", "content": replacement})
+                count = 12
             output.usage = ModelUsage(input_tokens=1200, output_tokens=count, total_tokens=1200 + count)
             return output
 
@@ -121,38 +139,48 @@ class PiSmokeTest(unittest.TestCase):
         self.assertEqual(caps, [30, 12])
         self.assertEqual(sample.limit.type, "token")
         self.assertNotIn("last_preview", sample.store)
+        self.assertEqual(sample.store["final"]["source"], replacement)
+
+    def test_artist_can_finish_immediately(self):
+        def artist(messages, tools, choice, config):
+            return ModelOutput.from_content("artist", "The saved sketch is finished.")
+
+        sample = self.run_episode(artist, SKETCH)
         self.assertEqual(sample.store["final"]["source"], SKETCH)
 
     def test_browser_error_reaches_artist_and_replacement_is_graded(self):
         bad = SKETCH.replace("circle(", "missingCircle(")
-        turns = iter(("draft", "preview", "fix", "preview", "done"))
+        turns = iter(("missing", "draft", "render", "fix", "done"))
 
         def artist(messages, tools, choice, config):
-            names = {tool.name for tool in tools}
             turn = next(turns)
+            if turn == "missing":
+                return ModelOutput.for_tool_call("artist", "read", {"path": "frame.png"})
             if turn == "draft":
-                return ModelOutput.for_tool_call("artist", "write", {
-                    "path": "/home/artsy/sketch.js", "content": bad,
-                })
-            if turn == "preview":
-                preview, = [name for name in names if name.endswith("preview")]
-                return ModelOutput.for_tool_call("artist", preview, {})
+                diagnostics = [m.text.lower() for m in messages if m.role == "tool"]
+                self.assertTrue(any("frame.png" in text and ("enoent" in text or "not found" in text)
+                                    for text in diagnostics), diagnostics)
+                return ModelOutput.for_tool_call("artist", "write", {"path": "sketch.js", "content": bad})
+            if turn == "render":
+                return ModelOutput.for_tool_call("artist", "bash", {"command": RENDER_COMMAND})
             if turn == "fix":
                 diagnostics = [m.text for m in messages if m.role == "tool"]
-                self.assertTrue(any("browser_exception" in text and "missingCircle" in text
-                                    for text in diagnostics), str(diagnostics)[-1200:])
-                return ModelOutput.for_tool_call("artist", "write", {
-                    "path": "/home/artsy/sketch.js", "content": SKETCH,
-                })
-            self.assertTrue(any(isinstance(part, ContentImage) for message in messages
-                                if isinstance(message.content, list) for part in message.content))
-            return ModelOutput.from_content("artist", "Finished after checking the repair.")
+                self.assertTrue(any("missingCircle is not defined" in text for text in diagnostics), diagnostics)
+                return ModelOutput.for_tool_call("artist", "write", {"path": "sketch.js", "content": SKETCH})
+            return ModelOutput.from_content("artist", "Finished after repairing the sketch.")
 
         sample = self.run_episode(artist)
-        self.assertEqual(sample.store["last_preview"]["status"], "rendered")
-        self.assertEqual(sample.store["final"]["source"].strip(), SKETCH)
+        self.assertEqual(sample.store["final"]["status"], "rendered")
+        self.assertEqual(sample.store["final"]["source"], SKETCH)
 
     def run_episode(self, artist, draft=None, token_limit=DEFAULT_TOKEN_LIMIT):
+        def native_artist(messages, tools, choice, config):
+            names = {tool.name for tool in tools}
+            self.assertTrue({"read", "bash", "edit", "write"} <= names <= {
+                "read", "bash", "edit", "write", "grep", "find", "ls",
+            }, names)
+            return artist(messages, tools, choice, config)
+
         def judge(messages, tools, choice, config):
             self.assertEqual(len(messages), 2)
             self.assertIsInstance(messages[1].content[-1], ContentImage)
@@ -164,13 +192,13 @@ class PiSmokeTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             prompts = root / "briefs.jsonl"
-            prompts.write_text(json.dumps({"id": "circle", "prompt": "Draw one circle."}))
+            prompts.write_text(json.dumps({"id": "circle", "prompt": "Draw one circle.", "seed": SEED}))
             sketch = root / "sketch.js"
             task = p5js_interactive(str(prompts), os.environ["P5JS_PI_TEST_IMAGE"], token_limit=token_limit)
             if draft is not None:
                 sketch.write_text(draft)
                 task.dataset[0].files = {"/home/artsy/sketch.js": str(sketch)}
-            log, = eval(task, model=get_model("mockllm/artist", custom_outputs=artist),
+            log, = eval(task, model=get_model("mockllm/artist", custom_outputs=native_artist),
                         model_roles={"grader": get_model("mockllm/grader", custom_outputs=judge)},
                         sandbox_prebuilt=True, display="none", log_dir=str(root), retry_on_error=0)
             self.assertEqual(log.status, "success", log.error.message if log.error else None)
