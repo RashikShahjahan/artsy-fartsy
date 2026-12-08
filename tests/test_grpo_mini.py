@@ -147,7 +147,7 @@ class MiniHarnessTests(unittest.IsolatedAsyncioTestCase):
 
         configure_concurrency(1, 1)
         group = ArtsyGroupBuilder({"id": "a", "prompt": "Draw", "seed": 1},
-            1, 1, Path("/tmp/rl"), {}, 8192, 65535, False,
+            1, 1, Path("/tmp/rl"), {}, 8192, 65535,
             INKLING_MODEL, "tml_v0", harness="mini-swe")
         try:
             env, = await group.make_envs()
@@ -167,7 +167,7 @@ class MiniHarnessTests(unittest.IsolatedAsyncioTestCase):
         from training.cookbook_env import ArtsyGroupBuilder
         from training.cookbook_mini import MiniDockerSession, MiniBashTool
         group = ArtsyGroupBuilder({"id": "a", "prompt": "Draw", "seed": 1},
-            1, 1, Path("/tmp/rl"), {}, 512, 32768, False, harness="mini-swe")
+            1, 1, Path("/tmp/rl"), {}, 512, 32768, harness="mini-swe")
         group._resources = SimpleNamespace()
         agents = []
         class Agent:

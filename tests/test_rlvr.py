@@ -208,7 +208,7 @@ class RLVRDatasetTests(unittest.IsolatedAsyncioTestCase):
             output_dir="/tmp/artsy-rlvr-test", batch_size=1, group_size=2,
             epochs=1, seed=42, max_tokens=None, max_length=32768,
             model=MODEL_ID, renderer=RENDERER, revision=None,
-            normalize_rewards=False, hpsv3_model=None,
+            hpsv3_model=None,
             hpsv3_url="http://127.0.0.1:8090", reward_mode="rlvr",
             harness="mini-swe")
         with patch("training.cookbook_dataset.HPSv3Client") as client:
@@ -246,7 +246,7 @@ class DockerVerifierTests(unittest.IsolatedAsyncioTestCase):
                 await session.grade([])
             self.assertNotIn("judgment", session.result)
             self.assertEqual(session.result["scores"]["render_valid"], 1.0)
-            group = ArtsyGroupBuilder(spec, 1, 1, root, {}, 128, 32768, False,
+            group = ArtsyGroupBuilder(spec, 1, 1, root, {}, 128, 32768,
                                       harness="mini-swe", reward_mode="rlvr")
             group.sessions = [session]
             adjustment, = await group.compute_group_rewards(
@@ -270,7 +270,7 @@ class DockerVerifierTests(unittest.IsolatedAsyncioTestCase):
                 await session.grade([])
             docker.assert_not_awaited()
             group = ArtsyGroupBuilder(spec, 1, 1, Path(directory), {}, 128, 32768,
-                                      False, harness="mini-swe", reward_mode="rlvr")
+                                      harness="mini-swe", reward_mode="rlvr")
             group.sessions = [session]
             adjustment, = await group.compute_group_rewards(
                 [SimpleNamespace(transitions=[])], [])
@@ -287,7 +287,7 @@ class MiniExecutionEvidenceTests(unittest.IsolatedAsyncioTestCase):
         configure_concurrency(1, 1)
         with tempfile.TemporaryDirectory() as root:
             builder = ArtsyGroupBuilder({"id": "x", "seed": 1}, 1, 1, Path(root), {},
-                                        None, 262144, False, harness="mini-swe",
+                                        None, 262144, harness="mini-swe",
                                         reward_mode="rlvr")
             self.addAsyncCleanup(builder.cleanup)
             renderer = SimpleNamespace(get_stop_sequences=lambda: [2])

@@ -8,21 +8,26 @@ RLVR followed by preference-based GRPO training, and an independent Inspect eval
 Completed experiment setups, results, and conclusions are recorded in the
 [experiment log](EXPERIMENT_LOG.md).
 
-The current experiments use PartiPrompts: 914 SFT prompts, 327 reserved RL
-prompts, and 391 evaluation prompts. Experiment 1 compares Qwen3.5-4B LoRA
-ranks 32, 64, and 128. See [experiment evaluation](docs/benchmark.md) for the
-generation and judging workflow. GRPO and all UI workspaces remain supported.
+The canonical PartiPrompts split has 1,142 SFT prompts, 327 reserved RL prompts,
+and 163 held-out evaluation prompts. The 391-prompt comparison in Experiment 2
+includes 228 prompts subsequently assigned to SFT. See the
+[benchmark guide](docs/benchmark.md) for the generation and judging workflow.
 
 Model sampling and training run on Tinker; tokenization and image processing run
 locally. The bundled inference bridge defaults to `Qwen/Qwen3.5-4B`. Dataset
-authors and evaluation/RL judges default to GPT-6 Luna through OpenRouter when
-configured with [`.env.example`](.env.example).
+authors and Inspect evaluation judges use GPT-6 Luna through OpenRouter with
+the settings in [`.env.example`](.env.example). Python RLVR uses execution
+checks, and Python RLHF scores final images with HPSv3.
 
 ## Setup
 
 Run commands from the repository root. Use Python 3.14 and `uv` for the project
 environment. Evaluation can use a separate Python 3.12 environment because Inspect
 and inference have different dependency constraints.
+
+Run evaluation and training experiments from `~/artsy-fartsy` on `rashik-dev`
+after connecting with `ssh rashik@100.108.65.48`. Verify the checkout and inputs
+before launch and use `tmux` for long-running jobs.
 
 ```sh
 uv venv --python 3.14 .venv
@@ -39,7 +44,7 @@ For a new setup, copy `.env.example` to `.env` and fill in the keys:
 - `TINKER_API_KEY` authenticates hosted inference and training. Alternatively,
   authenticate with `.venv/bin/tinker auth login`.
 - `OPENROUTER_API_KEY` authenticates the configured prompt writer, teacher, and
-  evaluation/RL judges.
+  Inspect evaluation judges.
 
 Drawing, evaluation, and GRPO load the repository's `.env`; exported environment
 variables take precedence. For the standalone SFT CLI, export `TINKER_API_KEY` in
@@ -97,9 +102,9 @@ and ten internal turns per response. Start Docker separately, then run
 `make ui` for generation. It starts the native bridge and waits for it before starting the UI service,
 reuses an existing healthy bridge, and stops services it started on Ctrl-C.
 `make serve` remains available to run the bridge separately.
-The developer [Studio](http://127.0.0.1:4173/studio) generates drawings;
-Prompt review and SFT candidates review training data; Runs launches evaluation,
-SFT, RLVR, and preference RLHF jobs. RL prompts and RL rollouts browse saved training artifacts.
+Use [Studio](http://127.0.0.1:4173/studio) to generate drawings, Prompt review
+and SFT candidates to review training data, and RL prompts and RL rollouts to
+browse saved training artifacts.
 The `/preferences` workspace supports blind ranking of existing model outputs.
 Browsing and review do not require Docker or a running bridge. Generation and
 training consume provider credits.
@@ -113,8 +118,8 @@ make ui ARGS="--dataset datasets/my-run/prompts.jsonl --candidates datasets/my-r
 Without `--dataset`, Studio and Prompt review use the frozen evaluation suite.
 Studio offers Qwen3.5 4B, Qwen3.6 35B-A3B, Qwen3.8 27B, GPT-6 Luna, and compatible
 saved checkpoints advertised by the bridge. GPT-6 Luna uses OpenRouter directly
-and does not require the local bridge. See [UI configuration, reviews, job
-controls, and RL monitoring](ui/README.md).
+and does not require the local bridge. See [UI configuration, reviews, and RL
+monitoring](ui/README.md).
 
 ## Draw from the CLI
 
@@ -328,8 +333,8 @@ make dataset ARGS="--harness drawing-tools --count 100 --harmful-count 10 --mali
 make ui ARGS="--dataset datasets/my-run/prompts.jsonl --candidates datasets/my-run/candidates.jsonl"
 ```
 
-`--prompts-only` calls only the author and saves a resumable plan. Its legacy alias
-`--dry-run` also makes API calls and writes files. `--difficulty` accepts `easy`,
+`--prompts-only` calls the prompt author and saves a resumable plan.
+`--difficulty` accepts `easy`,
 `medium`, `hard`, `very-hard`, or `mixed` (balanced quotas). `--input prompts.jsonl`
 bypasses prompt authoring. Minimal custom records look like:
 
@@ -619,11 +624,13 @@ To inspect the expanded input's training plan without starting training:
 
 | Setting | Default |
 | --- | --- |
-| Prompt groups / trajectories per group | 8 / 4 |
+| Prompt groups per update | 8 |
+| Trajectories per prompt group | 2 for RLVR, 4 for RLHF |
 | Concurrent Docker episodes | 32 |
 | Learning rate / sampling temperature | `1e-5` / 1.0 |
 | PPO ratio clipping / reference-KL coefficient | 0.8–1.2 / 0.01 |
-| Epochs | 1 (41 updates, 1,308 episodes on 327 prompts; final batch has 7 prompts) |
+| Epochs | 1 |
+| Updates and rollouts per epoch on the default Parti split | RLVR uses 29 updates and 454 rollouts. RLHF uses 13 updates and 400 rollouts. |
 | Model turns per trajectory | 12 for mini-SWE; 20 for legacy drawing-tools |
 | Per-response / aggregate generated-token cap | No separate cap |
 | Maximum context | 262,144 tokens |
@@ -633,7 +640,6 @@ Responses are clipped to remaining context; `--max-tokens N` adds an optional
 per-response cap. RL containers have 2 GiB memory and two CPUs, a 60-second render
 limit, and a 65-second drawing-operation timeout. Cookbook mean-centers rewards within groups
 without standard-deviation scaling and removes constant-reward groups.
-`--normalize-rewards` is a deprecated no-op.
 
 GRPO uses a separately configured HPSv3 final-image preference scorer. A
 successfully submitted, valid PNG receives the normalized preference reward

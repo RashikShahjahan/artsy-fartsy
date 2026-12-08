@@ -106,10 +106,6 @@ def check_native_bridge(model: str = BASE_MODEL, *, base_url: str | None = None,
         )
 
 
-def is_direct_tinker() -> bool:
-    return model_url().rstrip("/") == TINKER_MODEL_URL
-
-
 def _model_api_key(base_url: str | None = None) -> str:
     base_url = base_url or model_url()
     if key := os.getenv("ARTSY_MODEL_API_KEY"):

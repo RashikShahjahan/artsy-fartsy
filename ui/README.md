@@ -2,7 +2,7 @@
 
 The primary client-facing experience now lives in the separate
 [`client/`](../client/README.md) Next.js application on port 3000. This directory
-owns the Python API, Studio, dataset review, and training/evaluation workspaces.
+owns the Python API, Studio, dataset review, evaluation comparisons, and RL monitoring.
 The Python home page is retained for compatibility.
 
 From the repository root:
@@ -82,7 +82,6 @@ The developer workspaces retain their shared navigation and styling:
 - **Studio** (`/studio`) writes a freeform prompt or selects an ordinary drawing from a dataset, using one model selector, output panel, timeline, and artifact downloads.
 - **Prompt review** searches and reviews drawing and safety prompts, saves notes and decisions, and records named dataset approval. Choose Safety prompts to retain the separate safety-only approval workflow.
 - **SFT candidates** inspects full trajectories and images, saves manual decisions, and exports approved, structurally trainable examples.
-- **Runs** (`/runs`) launches evaluations, supervised fine-tuning, and GRPO jobs from validated CLI settings, with status, console output, history, and Stop controls.
 - **Eval comparison** (`/comparisons`) shows saved Luna judgments for 2–8 models with final images, individual 0–4 adherence and visual-quality scores, comments, and preferences. Search prompts/comments, filter by preferred model or missing outputs, sort by adherence spread, and click images to enlarge. Summary averages use only prompts with scored images from every model. It discovers judge manifests under `eval-results/`; browsing makes no model calls. `evaluation.judge_pairs --run base=RUN --run rank32=RUN --run rank64=RUN --run rank128=RUN --output DIR` sends all available final images per prompt in one request. `evaluation.compare_pipeline` accepts the same run/output arguments, waits for launched evals, then runs the judge; `pipeline.json` records progress and failures.
 
 The **Combined eval · 391 prompts** collection joins the original 163 scored
@@ -199,68 +198,6 @@ by the monitor. Prompt text is read from the original dataset on demand; runs ca
 created at training startup.
 
 RL prompt browser tests: `python -m unittest ui.test_rl_monitor` and `node --test ui/test_rl_monitor.cjs`.
-
-## Launch evaluation, SFT, and RL from the browser
-
-Open **Runs** at http://127.0.0.1:4173/runs. Choose a workflow, edit
-its CLI settings, and click **Launch**. A confirmation is shown before every
-non-dry-run launch because these jobs can consume model credits and compute.
-
-The model selectors query the existing Artsy inference catalog and local
-checkpoint metadata. **Evaluation** lists base models, completed SFT/GRPO
-models, and saved intermediate GRPO sampler checkpoints (for example,
-`artsy/grpo-run--grpo-step-000023`) for supported Qwen3.5, Qwen3.6 35B-A3B,
-and Qwen3.8 27B models. GRPO steps can be evaluated before RL finishes; only
-records with a published Tinker sampler are listed. The dropdown distinguishes
-models currently advertised by the native bridge.
-Choices not served by a connected bridge are disabled; if the bridge is
-offline, known options are still shown with an offline warning. **SFT** defaults to `Qwen/Qwen3.6-35B-A3B:peft:262144` (256K-context Tinker training model) and also offers
-Qwen3.5 4B and Qwen3.8 27B vision base models. The suffix is sent unchanged to Tinker; the tokenizer and image processor are loaded using the unsuffixed Hugging Face model ID. The older Qwen3.5 35B-A3B chat checkpoint is retired on Tinker; select the Qwen3.6 vision model instead.
-**RL** offers completed SFT checkpoint files as its initialization choices;
-RL final checkpoints are deliberately excluded. A **Refresh models** button
-finds newly saved checkpoints without restarting the UI, and each selector
-retains a custom-entry option. These selectors do not change which models
-the underlying bridge can actually serve or which models Tinker supports.
-
-- **Evaluation** calls `evaluation.evaluate` using `.eval-venv/bin/python` when
-  available, falling back to `.venv`. Set an evaluation model that is actually
-  served by your configured bridge/provider; evaluation is not limited to
-  Studio's static model dropdown. The default prompt set is the frozen benchmark.
-  UI evaluations always use `--execution-only`, without judge scoring.
-- **SFT** calls `training.sft` using `.venv/bin/python` when available.
-  It requires a reviewed, accepted trajectory JSONL (for example
-  `datasets/sft-v2/accepted.jsonl`). Base model, LoRA rank, epochs, batch
-  size, learning rate and maximum updates can be changed.
-- **RL** calls `training.grpo` using `.venv/bin/python` when available.
-  Configure the prompt dataset, SFT initialization checkpoint, updates, group
-  size, concurrency and hyperparameters. The optional **Continue from**
-  directory uses the trainer's existing continuation mode, inheriting previous
-  training settings; enter the extra update count instead of overriding them.
-
-The UI creates a unique output for each launch: `eval-results/ui-eval-<id>`
-or `checkpoints/ui-{sft,rl}-<id>`. Its own job metadata and bounded console
-log live in `episodes/ui-launches/<id>/`. Polling the run detail shows the
-latest 100 KB of stdout/stderr, job exit state, and the exact argv. The passive
-RL monitor discovers completed rollouts in the new RL checkpoint directories.
-Use the existing CLIs to resume a failed trainer run that requires its original
-output directory; the UI creates a new directory for each launch.
-
-Only one optimizer (SFT or RL) launch can be active at a time; evaluation can
-run concurrently. Run cancellation sends SIGTERM to the subprocess group
-on POSIX (or terminates the direct child on Windows). Cancellation is available
-only while the current UI server owns the child process; if the UI server
-restarts, an already running child can outlive its tracking thread. The UI
-then displays the saved PID/state, but cannot cancel that orphaned process.
-A run whose PID has vanished without a recorded exit is marked interrupted.
-
-The UI only accepts recognized flags and repository-local input paths. It does
-not provide arbitrary shell command execution or expose environment/API keys.
-Existing `.env` variables still configure Tinker and the inference bridge.
-Set `ARTSY_TRAIN_PYTHON` or `ARTSY_EVAL_PYTHON`
-to explicitly choose an interpreter.
-
-Local checks: `python -m unittest ui.test_launch ui.test_server`,
-`node --check ui/runs.js`.
 
 ## Blind ranking
 

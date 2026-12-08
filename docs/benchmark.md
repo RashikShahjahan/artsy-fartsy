@@ -8,7 +8,8 @@ provenance are recorded in [the experiment log](../EXPERIMENT_LOG.md).
 
 ## Generate checkpoint outputs
 
-Start Docker and the native bridge (`make serve`). Leave
+From `~/artsy-fartsy` on `rashik-dev`, start Docker and the native bridge
+(`make serve`). Leave
 `ARTSY_TINKER_MODEL_PATH` empty to keep the base alias pointing to the base model.
 Choose a new output directory for each checkpoint:
 
@@ -25,8 +26,11 @@ with no aggregate token limit or episode deadline. Keep the same settings and
 prompt seeds across models. See the [README](../README.md#evaluate-models) for
 budget controls and full safety scoring.
 
-The agent uses `update_drawing`, `read_drawing`, `preview_drawing`,
-`submit_drawing`, and `refuse_drawing`. Submitted source is rendered afresh and
+Both commands use the default mini-SWE harness. The agent edits files with
+the `bash` tool, previews with `artsy-preview`, and submits with `artsy-submit`.
+To reproduce a run that used the historical named drawing tools, pass
+`--harness drawing-tools` for every model in that comparison.
+Submitted source is rendered afresh and
 validated as a 1920×1200 PNG. A preview or textual completion claim cannot pass.
 Inspect `summary.json` and resolve sample errors before comparing models.
 

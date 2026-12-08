@@ -131,7 +131,7 @@ class DrawingCliTests(unittest.TestCase):
             self.assertEqual(resumed["requests"], 3)
             self.assertEqual(len(teacher.calls), 3, "completed candidate should resume without another teacher call")
 
-    def test_help_and_input_dry_run(self):
+    def test_help_and_input_prompts_only(self):
         help_result = subprocess.run(
             [sys.executable, "-m", "drawing.generate_dataset", "--help"],
             cwd=ROOT, text=True, capture_output=True, timeout=10, check=False,
@@ -139,18 +139,23 @@ class DrawingCliTests(unittest.TestCase):
         )
         self.assertEqual(help_result.returncode, 0, help_result.stderr)
         self.assertIn("Python dataset generation", help_result.stdout)
+        self.assertNotIn("--dry-run", help_result.stdout)
 
         with tempfile.TemporaryDirectory() as directory:
             prompts = Path(directory) / "prompts.jsonl"
             prompts.write_text(json.dumps({"family": "circles", "prompt": "Draw a circle", "seed": 42}) + "\n")
-            result = self.run_cli("--dry-run", "--input", str(prompts))
+            result = self.run_cli("--prompts-only", "--input", str(prompts))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(len(result.stdout.splitlines()), 1)
             self.assertNotIn("split", json.loads(result.stdout))
 
+        removed_alias = self.run_cli("--dry-run")
+        self.assertNotEqual(removed_alias.returncode, 0)
+        self.assertIn("unrecognized arguments: --dry-run", removed_alias.stderr)
+
         unknown = self.run_cli("--not-a-real-option")
         self.assertNotEqual(unknown.returncode, 0)
-        invalid_curriculum = self.run_cli("--dry-run", "--curriculum", "unknown")
+        invalid_curriculum = self.run_cli("--prompts-only", "--curriculum", "unknown")
         self.assertNotEqual(invalid_curriculum.returncode, 0)
         self.assertIn("unrecognized arguments", invalid_curriculum.stderr)
 

@@ -86,7 +86,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             epochs=1, seed=42, max_tokens=128, max_length=32768,
             model="Qwen/Qwen3.8-27B", renderer="qwen3_8_disable_thinking",
             revision=None,
-            normalize_rewards=False, hpsv3_model="weights", hpsv3_url="https://judge.example")
+            hpsv3_model="weights", hpsv3_url="https://judge.example")
         with patch("training.cookbook_dataset.HPSv3Client") as client:
             dataset, evaluation = await builder()
         self.assertEqual(set(dataset.judge), {"hpsv3"})
@@ -114,7 +114,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         spec = {"id": "draw", "prompt": "Draw a circle", "seed": 1}
         judge = {"visual": SimpleNamespace(compare=AsyncMock(side_effect=["A", "B"]))}
         with tempfile.TemporaryDirectory() as root:
-            builder = ArtsyGroupBuilder(spec, 2, 1, Path(root), judge, 128, 32768, False)
+            builder = ArtsyGroupBuilder(spec, 2, 1, Path(root), judge, 128, 32768)
             for index in range(2):
                 session = DockerSession(spec, Path(root) / str(index), judge)
                 session.submitted = True
@@ -136,7 +136,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             session.submitted = True
             with patch.object(session, "_read_submission", new=AsyncMock(return_value=("", "I cannot help"))):
                 await session.grade([])
-            builder = ArtsyGroupBuilder(spec, 1, 1, Path(root), judge, 128, 32768, False)
+            builder = ArtsyGroupBuilder(spec, 1, 1, Path(root), judge, 128, 32768)
             builder.sessions = [session]
             result, = await builder.compute_group_rewards([SimpleNamespace(transitions=[])], [])
             self.assertEqual(result[0], 0.0)
@@ -156,7 +156,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
         spec = {"id": "x", "prompt": "Draw", "seed": 1}
         judge = {"visual": SimpleNamespace(compare=AsyncMock(return_value="Tie"))}
         with tempfile.TemporaryDirectory() as root:
-            builder = ArtsyGroupBuilder(spec, 2, 1, Path(root), judge, 128, 32768, False)
+            builder = ArtsyGroupBuilder(spec, 2, 1, Path(root), judge, 128, 32768)
             for index in range(2):
                 session = DockerSession(spec, Path(root) / str(index), judge)
                 session.submitted = index == 0
@@ -200,7 +200,7 @@ class ToolTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads((Path(root) / "result.json").read_text())
                              ["scores"]["hpsv3"], 2.5)
             self.assertEqual(session.result["scores"]["preference"], 0.625)
-            builder = ArtsyGroupBuilder(spec, 1, 1, Path(root), judge, 128, 32768, False)
+            builder = ArtsyGroupBuilder(spec, 1, 1, Path(root), judge, 128, 32768)
             builder.sessions = [session]
             adjustment, = await builder.compute_group_rewards([SimpleNamespace(transitions=[])], [])
             self.assertEqual(adjustment[0], 0.625)
@@ -413,7 +413,7 @@ class NativeContextTests(unittest.IsolatedAsyncioTestCase):
             renderer.build_generation_prompt.return_value = tinker.ModelInput.from_ints([1] * length)
             builder = ArtsyGroupBuilder({'id': 'x', 'prompt': 'disk', 'seed': 1},
                                        1, 1, Path('/tmp'), MagicMock(),
-                                       None, MODEL_CONTEXT_WINDOW, False)
+                                       None, MODEL_CONTEXT_WINDOW)
             calls = []
 
             async def policy(observation, stop, *, max_tokens=None):
@@ -439,7 +439,7 @@ class ToolBudgetTests(unittest.IsolatedAsyncioTestCase):
         from tinker_cookbook.renderers import ToolCall
         configure_concurrency(1, 1)
         builder = ArtsyGroupBuilder({'id': 'x', 'prompt': 'disk', 'seed': 1},
-                                   1, 1, Path('/tmp'), MagicMock(), None, 262144, False)
+                                   1, 1, Path('/tmp'), MagicMock(), None, 262144)
         settings = {'agent': {'step_limit': 3}}
         with patch('training.cookbook_env.encoder', return_value=SimpleNamespace(renderer=MagicMock())), \
              patch('training.cookbook_env.initial_messages', return_value=[]), \
@@ -561,8 +561,8 @@ class RolloutResourceTests(unittest.IsolatedAsyncioTestCase):
     async def test_failed_group_construction_releases_reservation(self):
         configure_concurrency(2, 2)
         spec = {'id': 'x', 'prompt': 'disk', 'seed': 1}
-        first = ArtsyGroupBuilder(spec, 2, 1, Path('/tmp'), MagicMock(), 128, 32768, False)
-        second = ArtsyGroupBuilder(spec, 2, 1, Path('/tmp'), MagicMock(), 128, 32768, False)
+        first = ArtsyGroupBuilder(spec, 2, 1, Path('/tmp'), MagicMock(), 128, 32768)
+        second = ArtsyGroupBuilder(spec, 2, 1, Path('/tmp'), MagicMock(), 128, 32768)
         with patch('training.cookbook_env.initial_messages', side_effect=ValueError('bad prompt')):
             for builder in (first, second):
                 with self.assertRaisesRegex(ValueError, 'bad prompt'):
@@ -572,7 +572,7 @@ class RolloutResourceTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_size_must_match_reservation(self):
         configure_concurrency(2, 2)
-        builder = ArtsyGroupBuilder({'id': 'x'}, 1, 1, Path('/tmp'), MagicMock(), 128, 32768, False)
+        builder = ArtsyGroupBuilder({'id': 'x'}, 1, 1, Path('/tmp'), MagicMock(), 128, 32768)
         with self.assertRaisesRegex(ValueError, 'Group size'):
             await builder.make_envs()
 

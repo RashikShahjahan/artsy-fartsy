@@ -35,11 +35,29 @@ class JobTests(unittest.TestCase):
             self.assertIn('Drawing studio', page)
             self.assertIn('From dataset', page)
             self.assertIn('href="/review"', page)
+            self.assertNotIn('href="/runs"', page)
             self.assertNotIn('__NAVIGATION__', page)
         handler.path = '/server.py'
         with patch.object(handler, 'send_json') as response:
             handler.do_GET()
             self.assertEqual(response.call_args.args[1], 404)
+
+    def test_experiment_launcher_routes_are_unavailable(self):
+        handler = object.__new__(server.Handler)
+        handler.headers = {'Host': f'127.0.0.1:{server.PORT}'}
+        run_id = 'a' * 32
+        removed_routes = (
+            (handler.do_GET, ('/runs', '/runs/', '/runs.js', '/runs.css',
+                              '/api/launches', '/api/launches/models', f'/api/launches/{run_id}')),
+            (handler.do_POST, ('/api/launches', f'/api/launches/{run_id}/cancel')),
+        )
+        for request, paths in removed_routes:
+            for path in paths:
+                with self.subTest(method=request.__name__, path=path), \
+                        patch.object(handler, 'send_json') as response:
+                    handler.path = path
+                    request()
+                    response.assert_called_once_with({'error': 'Not found.'}, 404)
 
     def test_rl_prompts_and_rollouts_are_separate_navigation_workspaces(self):
         handler = object.__new__(server.Handler)
@@ -396,6 +414,29 @@ class DrawingRecoveryTests(unittest.TestCase):
             cancel.assert_called_once_with(ident)
             self.assertEqual(json.loads((directory / 'job.json').read_text())['state'], 'stopping')
             self.assertEqual(handler.send_json.call_args.args[0]['state'], 'stopping')
+
+    def test_cancellation_escalates_when_child_ignores_sigterm(self):
+        import os
+        import subprocess
+        import sys
+
+        if os.name != 'posix':
+            self.skipTest('POSIX signal handling')
+        from ui.supervisor import Supervisor
+        supervisor = Supervisor(grace_seconds=0.1)
+        child = supervisor.spawn('test', [sys.executable, '-u', '-c',
+            'import signal,time;signal.signal(signal.SIGTERM, signal.SIG_IGN);print("ready",flush=True);time.sleep(30)'],
+            stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(child.stdout.readline().strip(), b'ready')
+            supervisor.cancel('test')
+            self.assertNotEqual(child.wait(timeout=3), 0)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+            child.stdout.close()
+            supervisor.release('test')
 
     def test_failed_terminal_status_write_releases_drawing_handle(self):
         from unittest.mock import Mock

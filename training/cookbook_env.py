@@ -459,12 +459,11 @@ class ArtsyGroupBuilder:
     """Tinker Cookbook EnvGroupBuilder protocol, one prompt per rollout group."""
 
     def __init__(self, spec: dict, group_size: int, step: int, root: Path, judge, max_tokens: int,
-                 max_length: int, normalize_rewards: bool, model=MODEL_ID, renderer=RENDERER,
+                 max_length: int, model=MODEL_ID, renderer=RENDERER,
                  revision=None, harness="drawing-tools", reward_mode="rlhf"):
         self.spec, self.group_size, self.step = spec, group_size, step
         self.root, self.judge = root, judge
         self.max_tokens, self.max_length = max_tokens, max_length
-        self.normalize_rewards = normalize_rewards
         self.model, self.renderer, self.revision = model, renderer, revision
         if reward_mode not in ("rlvr", "rlhf"):
             raise ValueError("Unknown reward mode")

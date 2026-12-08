@@ -7,6 +7,7 @@ from unittest.mock import patch
 
 from drawing.config import IMAGE_SIZE, MODEL_ID, MODEL_REVISION
 from training import grpo
+from training.grpo_compat import SOURCE_HASH_MIGRATION
 from training.sft import RENDERER, batches
 
 
@@ -97,6 +98,32 @@ class ContinuationTests(unittest.TestCase):
         self.dataset.write_text(self.dataset.read_text() + '\n')
         with self.assertRaisesRegex(ValueError, 'dataset changed'):
             grpo.load_continuation(self.args)
+
+    def test_forks_legacy_manifest_and_matches_legacy_resume_plan(self):
+        self.config['source_sha256'].pop('training/grpo_compat.py')
+        self.config['source_sha256'].update(
+            {path: before for path, (before, _) in SOURCE_HASH_MIGRATION.items()})
+        self.config['normalize_rewards'] = True
+        self.write_source()
+        before = {p.name: p.read_bytes() for p in self.origin.iterdir()}
+        _, config, total = grpo.load_continuation(self.args)
+        self.assertNotIn('normalize_rewards', config)
+        self.assertEqual(config['continuation']['source_sha256'], self.config['source_sha256'])
+        self.assertEqual(before, {p.name: p.read_bytes() for p in self.origin.iterdir()})
+        plan = dict(config=config, total_steps=total)
+        recorded = dict(plan, config=dict(config, normalize_rewards=False,
+                                          source_sha256=self.config['source_sha256'].copy()))
+        self.assertTrue(grpo.resume_plan_matches(recorded, plan))
+        recorded['config']['source_sha256']['training/cookbook_env.py'] = 'modified'
+        self.assertFalse(grpo.resume_plan_matches(recorded, plan))
+        recorded['config']['source_sha256'] = self.config['source_sha256']
+        config['source_sha256']['training/cookbook_env.py'] = 'modified current version'
+        self.assertFalse(grpo.resume_plan_matches(recorded, plan))
+
+    def test_removed_normalization_option_is_rejected(self):
+        with self.assertRaises(SystemExit) as error:
+            grpo.parser().parse_args(['--normalize-rewards'])
+        self.assertEqual(error.exception.code, 2)
 
     def test_source_must_be_complete_and_output_distinct(self):
         self.record['name'] = '000003'

@@ -160,7 +160,7 @@ class BlockUI(importlib.abc.MetaPathFinder):
         if fullname == 'ui' or fullname.startswith('ui.'):
             raise RuntimeError('Internal UI dependency: ' + fullname)
 sys.meta_path.insert(0, BlockUI())
-from client.backend import server, start, worker, speech, setup_tts, tts_worker
+from client.backend import server, worker, speech, setup_tts, tts_worker
 '''
         result = subprocess.run([sys.executable, '-c', code], cwd=server.ROOT, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

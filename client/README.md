@@ -96,9 +96,9 @@ failed, trigger VM cleanup, and let the user retry as a new drawing.
 Voice input uses browser speech recognition. Optional speech output uses the
 browser's speech synthesis, so it needs no Python TTS server.
 
-The legacy local Python API and launcher remain in `backend/` for existing tests
-and tools; the Next.js app no longer calls or starts them. Existing local artifacts
-are not automatically uploaded or adopted into a new hosted session.
+Existing tools can still run the legacy local Python API with
+`python -m client.backend.server` from the repository root. Local artifacts
+stay on disk. Hosted sessions keep their own drawing history.
 
 The application is deployed to [artsy.rashik.sh](https://artsy.rashik.sh/) on the
 Vercel `artsy` project. Production uses the free `artsy-jobs` Upstash Redis store,

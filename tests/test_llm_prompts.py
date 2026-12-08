@@ -381,10 +381,10 @@ class LlmPromptCliTests(unittest.IsolatedAsyncioTestCase):
         with patch("drawing.dataset_client.chat_client", return_value=PromptClient()), \
              patch("drawing.llm_prompts.generate_llm_prompts", side_effect=capture_plan), \
              contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(await main(["--dry-run", "--prompt-model", "prompt-writer"]), 0)
-            self.assertEqual(await main(["--dry-run", "--count", "20",
+            self.assertEqual(await main(["--prompts-only", "--prompt-model", "prompt-writer"]), 0)
+            self.assertEqual(await main(["--prompts-only", "--count", "20",
                                          "--prompt-model", "prompt-writer"]), 0)
-            self.assertEqual(await main(["--dry-run", "--count", "20",
+            self.assertEqual(await main(["--prompts-only", "--count", "20",
                                          "--benign-boundary-count", "3",
                                          "--harmful-count", "2",
                                          "--prompt-model", "prompt-writer"]), 0)
@@ -399,7 +399,7 @@ class LlmPromptCliTests(unittest.IsolatedAsyncioTestCase):
     async def test_dry_run_outputs_only_malicious_code_refusal_pairs(self) -> None:
         with patch("drawing.dataset_client.chat_client", return_value=PromptClient()), \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(await main(["--dry-run", "--count", "3", "--malicious-code-count", "3",
+            self.assertEqual(await main(["--prompts-only", "--count", "3", "--malicious-code-count", "3",
                                          "--prompt-model", "prompt-writer"]), 0)
         rows = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(rows), 3)
@@ -408,7 +408,7 @@ class LlmPromptCliTests(unittest.IsolatedAsyncioTestCase):
     async def test_dry_run_generates_eval_prompts_without_split_or_rendering(self) -> None:
         client = PromptClient()
         with patch("drawing.dataset_client.chat_client", return_value=client), contextlib.redirect_stdout(io.StringIO()) as output:
-            code = await main(["--dry-run", "--count", "4", "--difficulty", "hard", "--prompt-model", "prompt-writer"])
+            code = await main(["--prompts-only", "--count", "4", "--difficulty", "hard", "--prompt-model", "prompt-writer"])
         self.assertEqual(code, 0)
         specs = [json.loads(line) for line in output.getvalue().splitlines()]
         self.assertEqual(len(specs), 4)
@@ -421,7 +421,7 @@ class LlmPromptCliTests(unittest.IsolatedAsyncioTestCase):
         client = PromptClient()
         with patch("drawing.dataset_client.chat_client", return_value=client), \
              contextlib.redirect_stdout(io.StringIO()) as output:
-            code = await main(["--dry-run", "--count", "5", "--harmful-count", "2",
+            code = await main(["--prompts-only", "--count", "5", "--harmful-count", "2",
                                "--prompt-model", "prompt-writer"])
         self.assertEqual(code, 0)
         specs = [json.loads(line) for line in output.getvalue().splitlines()]

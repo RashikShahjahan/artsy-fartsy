@@ -129,7 +129,7 @@ observation, stop = await env.initial_observation()
 result = await env.step(sequence.tokens, extra={"stop_reason": sequence.stop_reason})
 ```
 
-Create a fresh environment for each sampled completion. Use the same `render_seed` within a prompt group. The Cookbook adapter's `validate_sft_checkpoint` is specific to the earlier 1k benchmark parent. The pilot has its own validator for the balanced 2k parent's original `final.json` and `manifest.json`.
+Create a fresh environment for each sampled completion. Use the same `render_seed` within a prompt group. The pilot validates the balanced 2k parent's original `final.json` and `manifest.json`.
 
 ## Running the one-update pilot
 

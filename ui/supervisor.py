@@ -37,10 +37,6 @@ class Supervisor:
             process = self.processes.get(ident)
             return ident in self.reservations or process is not None
 
-    def get(self, ident):
-        with self.lock:
-            return self.processes.get(ident)
-
     def cancel(self, ident):
         with self.lock:
             process = self.processes.get(ident)

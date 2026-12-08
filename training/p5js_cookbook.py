@@ -21,9 +21,6 @@ POLICY_RENDERER = 'tml_v0'
 POLICY_EFFORT = 0.2
 POLICY_TEMPERATURE = 0.95
 POLICY_MAX_TOKENS = 16384
-PARENT_RUN = "tinker://1246d931-ab00-5bdd-83ff-bc35399ddf54:train:0"
-PARENT_STATE = f"{PARENT_RUN}/weights/abstract-reasoning-and-code-rolling-1"
-PARENT_SAMPLER = f"{PARENT_RUN}/sampler_weights/abstract-reasoning-and-code-final"
 POLICY_SUFFIX = """
 
 Keep the artwork entirely text-free. Omit letters, numerals, titles, labels, captions, signatures, and watermarks.
@@ -64,20 +61,6 @@ def make_policy_renderer():
 
 def user_prompt_for(brief: str) -> str:
     return brief + POLICY_SUFFIX
-
-
-def validate_sft_checkpoint(checkpoint: dict) -> None:
-    """Verify the artifacts for the reasoning-and-code parent from the benchmark manifest."""
-    if (checkpoint.get("state_path") != PARENT_STATE
-            or checkpoint.get("sampler_path") != PARENT_SAMPLER
-            or checkpoint.get("step") != 63
-            or checkpoint.get("slot") != 1):
-        raise ValueError("Expected the abstract reasoning-and-code SFT checkpoint from the benchmark")
-    config = checkpoint.get("config", {})
-    if (not isinstance(config, dict)
-            or config.get("model", POLICY_MODEL) != POLICY_MODEL
-            or config.get("renderer", POLICY_RENDERER) != POLICY_RENDERER):
-        raise ValueError("The SFT checkpoint model or renderer differs from the abstract p5.js contract")
 
 
 class PendingJudgment(RuntimeError):

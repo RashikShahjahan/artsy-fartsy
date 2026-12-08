@@ -114,7 +114,7 @@ class DrawingToolTests(unittest.IsolatedAsyncioTestCase):
     async def test_real_cookbook_dispatches_only_shared_tools_in_order(self):
         from tinker_cookbook.renderers import ToolCall
         configure_concurrency(1, 1)
-        builder = ArtsyGroupBuilder(self.session.spec, 1, 1, Path(self.tmp.name), {}, None, 262144, False)
+        builder = ArtsyGroupBuilder(self.session.spec, 1, 1, Path(self.tmp.name), {}, None, 262144)
         with patch('training.cookbook_env.encoder', return_value=SimpleNamespace(renderer=MagicMock())), \
              patch('training.cookbook_env.initial_messages', return_value=[]):
             wrapped, = await builder.make_envs()

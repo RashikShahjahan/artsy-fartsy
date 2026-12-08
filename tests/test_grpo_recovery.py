@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 from training import grpo
+from training.grpo_compat import SOURCE_HASH_MIGRATION
 from drawing.config import MODEL_CONTEXT_WINDOW
 
 
@@ -22,13 +23,14 @@ class RecoveryTests(unittest.TestCase):
         defaults = vars(grpo.parser().parse_args([]))
         self.config = {k: defaults[k] for k in grpo.INHERITED_PARAMETERS}
         old_hashes = {p: grpo.digest((grpo.ROOT / p).read_bytes()) for p in grpo.PROVENANCE_FILES
-                      if p != 'training/hosted_context.py'}
+                      if p not in {'training/hosted_context.py', 'training/grpo_compat.py'}}
+        old_hashes.update({path: before for path, (before, _) in SOURCE_HASH_MIGRATION.items()})
         old_hashes['training/grpo.py'] = grpo.LEGACY_CONTEXT_DRIVER_SHA256
         self.config.update(algorithm=grpo.ALGORITHM, reward_mode='rlhf', model='Qwen/Qwen3.5-4B',
             reference_model='Qwen/Qwen3.5-4B:peft:262144', dataset_sha256=grpo.digest(self.dataset.read_bytes()),
             source_sha256=old_hashes, rl_stage_split_version='test-split',
             prompt_ids=[s['id'] for s in self.specs], max_length=MODEL_CONTEXT_WINDOW,
-            max_steps=4, epochs=1, batch_size=2, group_size=4)
+            max_steps=4, epochs=1, batch_size=2, group_size=4, normalize_rewards=True)
         self.history = [dict(name=f'{step:06d}', batch=step, state_path=f'tinker://state{step}',
                              sampler_path=f'tinker://sampler{step}') for step in (1, 2)]
         self.write()
@@ -46,6 +48,7 @@ class RecoveryTests(unittest.TestCase):
         before = {p.name: p.read_bytes() for p in self.origin.iterdir()}
         specs, plan, total = grpo.load_recovery(self.args)
         self.assertEqual(total, 4)
+        self.assertNotIn('normalize_rewards', plan)
         self.assertEqual(plan['hosted_model'], 'Qwen/Qwen3.5-4B:peft:262144')
         self.assertEqual(plan['continuation']['start_step'], 2)
         self.assertEqual(plan['continuation']['additional_steps'], 2)

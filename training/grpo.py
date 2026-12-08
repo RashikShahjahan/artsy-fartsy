@@ -30,6 +30,7 @@ from training.rl_split import stage_specs
 from drawing.agent_contract import DRAWING_TOOLS_CONTRACT_VERSION, SFT_MAX_TURNS
 from drawing.mini_agent import CONTRACT_VERSION as MINI_SWE_CONTRACT_VERSION
 from training.data import ROOT, digest
+from training.grpo_compat import upgrade_source_hashes
 from training.sft import INKLING_FREE_MODEL, INKLING_MODEL, batches
 from training.run_store import atomic_json, atomic_text, contents, recover_jsonl_tail, run_lock
 
@@ -56,6 +57,7 @@ PROVENANCE_FILES = (
     "evaluation/render.py", "evaluation/Dockerfile", "evaluation/compose.yaml",
     "evaluation/requirements.txt", "training/cookbook_env.py", "training/cookbook_mini.py",
     "training/cookbook_dataset.py", "training/score_rl.py", "training/grpo.py",
+    "training/grpo_compat.py",
     "training/sft.py", "training/rlvr.py", "training/rlhf.py", "training/rlvr_reward.py",
     "training/rl_split.py", "training/hosted_context.py",
     "training/requirements.txt", "training/requirements-grpo.txt",
@@ -174,7 +176,7 @@ def load_run(args):
         "source_sha256": {p: digest((ROOT / p).read_bytes()) for p in PROVENANCE_FILES},
         "batch_size": args.batch_size, "group_size": group_size,
         "learning_rate": args.learning_rate, "clip_epsilon": args.clip_epsilon,
-        "kl_coef": args.kl_coef, "normalize_rewards": args.normalize_rewards,
+        "kl_coef": args.kl_coef,
         "temperature": args.temperature, "max_tokens": args.max_tokens,
         "max_length": args.max_length, "max_sampled_tokens": None, "max_samples": args.max_samples,
         "seed": args.seed, "epochs": args.epochs, "max_steps": args.max_steps,
@@ -202,9 +204,23 @@ def load_run(args):
 
 INHERITED_PARAMETERS = (
     "batch_size", "group_size", "learning_rate", "clip_epsilon", "kl_coef",
-    "normalize_rewards", "temperature", "max_tokens", "max_length",
+    "temperature", "max_tokens", "max_length",
     "max_samples", "seed", "harness",
 )
+
+
+def discard_retired_settings(config):
+    """Drop the historical no-op option when comparing or forking a saved run."""
+    config = dict(config)
+    config.pop("normalize_rewards", None)
+    return config
+
+
+def resume_plan_matches(recorded, current):
+    saved_config = discard_retired_settings(recorded["config"])
+    saved_config["source_sha256"] = upgrade_source_hashes(
+        saved_config["source_sha256"], current["config"]["source_sha256"])
+    return {**recorded, "config": saved_config} == current
 
 
 def load_continuation(args):
@@ -230,8 +246,7 @@ def load_continuation(args):
         raise ValueError("Continuation source must be a completed compatible Cookbook run")
     current_hashes = {p: digest((ROOT / p).read_bytes()) for p in PROVENANCE_FILES}
     old_hashes = previous["source_sha256"]
-    if set(old_hashes) != set(current_hashes) or any(
-            old_hashes[p] != h for p, h in current_hashes.items()):
+    if upgrade_source_hashes(old_hashes, current_hashes) != current_hashes:
         raise ValueError("Continuation source runtime or training dependencies changed")
     model = previous["model"]
     compatible_model = (
@@ -255,7 +270,7 @@ def load_continuation(args):
     total = start + args.additional_steps
     args.epochs = math.ceil(total / math.ceil(len(specs) / args.batch_size))
     args.max_steps = total
-    config = {**previous, "epochs": args.epochs, "max_steps": total,
+    config = {**discard_retired_settings(previous), "epochs": args.epochs, "max_steps": total,
               "source_sha256": current_hashes,
               "continuation": {"source_dir": str(origin), "source_manifest_sha256": digest(manifest_bytes),
                                "start_step": start, "additional_steps": args.additional_steps,
@@ -303,11 +318,13 @@ def load_recovery(args):
     current = {p: digest((ROOT / p).read_bytes()) for p in PROVENANCE_FILES}
     legacy_context = ("training/hosted_context.py" not in old
                       and old.get("training/grpo.py") == LEGACY_CONTEXT_DRIVER_SHA256)
-    kl_budget = (set(current) == set(old)
-                 and old.get("training/grpo.py") == PRE_KL_BUDGET_DRIVER_SHA256)
+    kl_budget = old.get("training/grpo.py") == PRE_KL_BUDGET_DRIVER_SHA256
+    migrated = upgrade_source_hashes(old, current, recovery=True)
+    if legacy_context:
+        migrated["training/hosted_context.py"] = current["training/hosted_context.py"]
+    migrated["training/grpo.py"] = current["training/grpo.py"]
     if (not (legacy_context or kl_budget)
-            or set(current) != set(old) | {"training/hosted_context.py"}
-            or any(current[p] != h for p, h in old.items() if p != "training/grpo.py")):
+            or migrated != current):
         raise ValueError("Recovery source differs beyond the audited context fixes")
     if (previous.get("algorithm") != ALGORITHM or previous.get("reward_mode") != "rlhf"
             or previous.get("max_length") != MODEL_CONTEXT_WINDOW
@@ -321,7 +338,8 @@ def load_recovery(args):
     for key in (*INHERITED_PARAMETERS, "epochs", "max_steps", "reward_mode"):
         setattr(args, key, previous[key])
     record = records[-1]
-    config = {**previous, "hosted_model": f"{previous['model']}:peft:{MODEL_CONTEXT_WINDOW}",
+    config = {**discard_retired_settings(previous),
+              "hosted_model": f"{previous['model']}:peft:{MODEL_CONTEXT_WINDOW}",
               "source_sha256": current,
               "continuation": {"source_dir": str(origin), "source_manifest_sha256": digest(manifest_bytes),
                   "source_checkpoints_sha256": digest(history_bytes),
@@ -401,7 +419,6 @@ def make_cookbook_config(args, specs, plan, total):
             batch_size=args.batch_size, group_size=args.group_size,
             epochs=args.epochs, seed=args.seed,
             max_tokens=args.max_tokens, max_length=trajectory_length,
-            normalize_rewards=args.normalize_rewards,
             revision=plan.get("tokenizer_revision"),
             hpsv3_model=plan["hpsv3_model"], hpsv3_url=plan["hpsv3_url"],
             hpsv3_lower=plan["hpsv3_lower"], hpsv3_upper=plan["hpsv3_upper"],
@@ -517,8 +534,6 @@ def parser():
     p.add_argument("--temperature", type=float, default=1.0)
     p.add_argument("--clip-epsilon", type=float, default=0.2)
     p.add_argument("--kl-coef", type=float, default=0.01)
-    p.add_argument("--normalize-rewards", action="store_true",
-                   help="Deprecated compatibility flag: Tinker mean-centers without std scaling")
     p.add_argument("--max-tokens", type=lambda value: int(value) or None, default=None,
                    help="Optional generated tokens per turn; 0 uses remaining context (default)")
     p.add_argument("--max-length", type=int, default=MODEL_CONTEXT_WINDOW, help="Maximum trajectory context tokens")
@@ -597,8 +612,11 @@ def main(argv=None):
             if contents(args.output_dir):
                 if not manifest.is_file():
                     raise ValueError("Output is not a resumable Cookbook run; choose a new directory")
-                if json.loads(manifest.read_text()) != plan:
+                recorded = json.loads(manifest.read_text())
+                if not resume_plan_matches(recorded, plan):
                     raise ValueError("Training configuration changed; resume with the original settings")
+                # Final metadata must still match the immutable manifest for future forks.
+                config = recorded["config"]
                 validate_resume(args.output_dir, config, total)
             else:
                 atomic_json(manifest, plan)

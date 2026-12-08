@@ -38,7 +38,6 @@ HELP = """Python dataset generation
   --teacher-thinking MODE  OpenRouter teacher reasoning: enabled (default) or disabled
   --timeout-ms N        Per-request deadline (default: 300000)
   --prompts-only        Generate/save prompts with resumable audit; no rendering
-  --dry-run             Alias for --prompts-only (calls LLMs and saves files)
   --retry-errors        Retry checkpointed infrastructure failures on resume
   --help, -h            Show this help
 
@@ -104,7 +103,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--teacher-url")
     parser.add_argument("--teacher-thinking", choices=("enabled", "disabled"), default="enabled")
     parser.add_argument("--timeout-ms", default=str(MODEL_REQUEST_SECONDS * 1000))
-    parser.add_argument("--dry-run", "--prompts-only", dest="prompts_only", action="store_true")
+    parser.add_argument("--prompts-only", action="store_true")
     parser.add_argument("--retry-errors", action="store_true")
     parser.add_argument("--help", "-h", action="store_true")
     return parser
