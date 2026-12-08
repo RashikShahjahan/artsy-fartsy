@@ -16,7 +16,7 @@ RUN npm install --prefix /opt/opencode --no-audit --no-fund opencode-ai@1.14.42
 
 FROM renderer AS agent
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends git ripgrep \
+RUN apt-get update && apt-get install -y --no-install-recommends git ripgrep curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=library /usr/local/bin/node /usr/local/bin/node
 COPY --from=opencode-install /opt/opencode /opt/opencode

@@ -1,0 +1,6 @@
+services:
+  default:
+    extends:
+      file: p5js-compose.yaml
+      service: default
+    image: artsy-p5js-opencode:1.14.42-preview

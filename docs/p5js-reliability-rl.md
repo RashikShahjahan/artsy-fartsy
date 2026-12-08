@@ -1,5 +1,30 @@
 # RL environment for reliable first-frame p5.js sketches
 
+## Interactive OpenCode environment
+
+OpenCode receives an art brief and an empty workspace. It can use its sandbox tools to write and edit `/home/artsy/sketch.js`, and call `tools_preview` whenever it wants to inspect the first frame or a sketch error. Previews and final rendering use the same per-brief seed.
+
+Each episode has a default budget of 32,768 artist output tokens, including reasoning and tool calls. Set `-T token_limit=65536` to change it. OpenCode can finish early. When it finishes or reaches the budget, the grader reads the current saved file. A preview is optional. An edit made after the last preview is the version that counts.
+
+A missing, invalid, or failed sketch earns −1. An exactly uniform frame earns 0. For other frames, the image judge sees the brief and final PNG and awards visible adherence on the existing 0–4 rubric. The terminal reward is that score divided by four. The judge runs outside the artist’s budget. Worker failures retry the same source once. An unresolved worker or grading error fails the sample. Inspect records preview tool calls and the final source and frame used for scoring.
+
+From the repository root on rashik-dev, use the Inspect environment with `TINKER_API_KEY` configured. The example runs one base-model episode using a frozen brief. Set `--model` to the artist and `--model-role grader=...` to the vision-capable grader.
+
+```sh
+export TINKER_BASE_URL=https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1
+artist='openai-api/tinker/thinkingmachines/Inkling-2-Mini:peft:65536:free'
+image=$(.eval-venv/bin/python -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
+docker compose -f evaluation/p5js-interactive-compose.yaml build
+.eval-venv/bin/inspect eval evaluation/p5js_interactive.py@p5js_interactive \
+  -T prompts=evaluation/abstract-p5js-target-v1/prompts.jsonl -T image="$image" \
+  --model "$artist" --model-role "grader=$artist" --extra-body '{"separate_reasoning":true}' \
+  --sandbox-prebuilt --limit 1
+```
+
+The integration tests use scripted responses with the real OpenCode binary and renderer. Run `P5JS_OPENCODE_TEST_IMAGE="$image" .eval-venv/bin/python -m unittest evaluation.test_p5js_interactive` after building the agent image.
+
+Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt paths resolve from the repository root. The environment produces scored episodes for inspection. The existing one-turn GRPO trainer has its own rollout format.
+
 Start from the reasoning-and-code SFT. It produced a first frame on 142 of 200 briefs, and the reviewer preferred it to base on 64 of 100 decisive blind picks. Train for a higher chance that one request returns a working sketch that visibly attempts the brief. The reviewer owns visual quality.
 
 ## Episode

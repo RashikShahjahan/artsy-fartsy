@@ -197,7 +197,8 @@ async def replay(args, config, judge_config, cases):
 
     scripts = (
         Path(__file__), ROOT / "training/p5js_env.py", ROOT / "training/p5js_render.py",
-        ROOT / "training/p5js_cookbook.py", ROOT / "evaluation/inkling_pilot/artist_keeper_sample.py",
+        ROOT / "training/p5js_cookbook.py", ROOT / "training/p5js_adherence.py",
+        ROOT / "evaluation/inkling_pilot/artist_keeper_sample.py",
     )
     identity = {
         "image": args.image,

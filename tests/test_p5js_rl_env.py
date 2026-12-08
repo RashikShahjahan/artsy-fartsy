@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 from PIL import Image
 
 from training.p5js_env import AdherenceJudgment, CANVAS_SIZE, P5Episode
+from training.p5js_render import SketchFailure
 
 
 BRIEF = "A fine pale line crosses a white page."
@@ -31,6 +32,18 @@ class RewardTests(unittest.IsolatedAsyncioTestCase):
         result = await self.episode(render, judge).step(SOURCE)
         self.assertEqual((result.reward, result.status), (0, "blank"))
         judge.assert_not_called()
+
+    async def test_runtime_only_keeps_worker_failures_pending_and_rewards_blank_frames(self):
+        render = AsyncMock(side_effect=[RuntimeError("worker offline"), image_bytes()])
+        episode = P5Episode(BRIEF, BRIEF, 42, render=render, runtime_only=True)
+        with self.assertRaisesRegex(RuntimeError, "worker offline"):
+            await episode.step(SOURCE)
+        result = await episode.step(SOURCE)
+        self.assertEqual((result.status, result.reward, result.adherence_score), ("blank", 1, None))
+        failure = SketchFailure("browser_exception", "missing helper", "https://artsy.invalid/sketch.js:2:3")
+        episode = P5Episode(BRIEF, BRIEF, 42, render=AsyncMock(side_effect=failure), runtime_only=True)
+        result = await episode.step(SOURCE)
+        self.assertEqual((result.status, result.reward, result.sketch_line), ("browser_exception", -1, 2))
 
     async def test_sparse_marks_get_the_same_adherence_gate_as_ordinary_art(self):
         png = image_bytes((250, 250, 250, 255))

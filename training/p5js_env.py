@@ -18,6 +18,7 @@ MAX_PNG_BYTES = 8 * 1024 * 1024
 MIN_ADHERENCE = 4
 REWARD_VERSION = "p5js-reliability-v3"
 CODE_REWARD_VERSION = "p5js-reliability-code-v1"
+RUNTIME_REWARD_VERSION = "p5js-runtime-v1"
 
 @dataclass(frozen=True)
 class AdherenceJudgment:
@@ -75,19 +76,21 @@ class P5Episode:
     """A grader failure leaves the same action pending. A retry reuses its verified frame."""
 
     def __init__(self, brief: str, user_prompt: str, seed: int, *, render: Render,
-                 judge: Judge | None = None, code_judge: CodeJudge | None = None):
+                 judge: Judge | None = None, code_judge: CodeJudge | None = None,
+                 runtime_only: bool = False):
         if not brief.strip() or not user_prompt.strip():
             raise ValueError("An episode requires an art brief and the policy's user prompt")
         if type(seed) is not int or not 0 <= seed < 2**32:
             raise ValueError("Use an unsigned 32-bit render seed")
-        if (judge is None) == (code_judge is None):
-            raise ValueError("Supply one adherence judge")
+        if sum((judge is not None, code_judge is not None, runtime_only)) != 1:
+            raise ValueError("Select one adherence judge or the runtime-only reward")
         self.brief = brief
         self.user_prompt = user_prompt
         self.seed = seed
         self.render = render
         self.judge = judge
         self.code_judge = code_judge
+        self.runtime_only = runtime_only
         self._lock = asyncio.Lock()
         self._action = None
         self._frame = None
@@ -127,7 +130,9 @@ class P5Episode:
                 else:
                     png, image_hash, flat = self._frame
                     if flat:
-                        status, reward, detail = "blank", 0, "All composited pixels are identical"
+                        status, reward, detail = "blank", int(self.runtime_only), "All composited pixels are identical"
+                    elif self.runtime_only:
+                        status, reward, detail = "rendered", 1, "Verified first frame"
                     else:
                         if self.code_judge is not None:
                             grade = await self.code_judge(self.brief, source)
