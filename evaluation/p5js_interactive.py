@@ -1,4 +1,4 @@
-"""OpenCode p5.js draft, preview and revision episodes for Inspect."""
+"""Pi p5.js draft, preview and revision episodes for Inspect."""
 import asyncio
 import base64
 from functools import partial
@@ -15,13 +15,13 @@ from inspect_ai.scorer import Score, Scorer, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
 from inspect_ai.tool import ToolResult, tool
 from inspect_ai.util import TokenLimit, sample_limits
-from inspect_swe import opencode
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from evaluation.p5js import InvalidSketch, WORKSPACE, _read_sketch
+from evaluation.p5js import InvalidSketch, _read_sketch
+from evaluation.pi_agent import pi_artist
 from training.p5js_adherence import JUDGE_PROMPT, parse_judgment
 from training.p5js_render import IMAGE_ID, PINNED_IMAGE, render_sketch
 from training.p5js_revision import Submission, capture_submission
@@ -29,7 +29,7 @@ from training.p5js_revision import Submission, capture_submission
 
 BENCHMARK = ROOT / "evaluation/abstract-p5js-target-v1"
 DEFAULT_TOKEN_LIMIT = 32_768
-REVISION_INSTRUCTIONS = """Use your workspace tools as needed. Call tools_preview whenever you want to see
+REVISION_INSTRUCTIONS = """Use your workspace tools as needed. Call mcp__tools__preview whenever you want to see
 the current first frame or render error. You may edit and preview repeatedly.
 Save your finished artwork in sketch.js. When you finish or exhaust your token
 budget, the current contents of that file are graded."""
@@ -86,7 +86,7 @@ def revision_loop(image: str) -> Solver:
                 return f"{snapshot['status']}{line}: {snapshot['detail']}"
             return execute
 
-        # Concurrent OpenCode requests share this sample's output budget.
+        # Concurrent Pi requests share this sample's output budget.
         # Meter each result before sizing the next request.
         model_lock = asyncio.Lock()
 
@@ -102,8 +102,7 @@ def revision_loop(image: str) -> Solver:
         budget_prompt = None
         if state.token_limit is not None and state.token_limit_type == "output":
             budget_prompt = f"You have {state.token_limit:,} generated tokens across all model calls for this brief."
-        artist = opencode(cwd=WORKSPACE, version="sandbox", opencode_model="openai/gpt-4.1",
-                          system_prompt=budget_prompt, bridged_tools=[preview()], filter=budgeted_generate)
+        artist = pi_artist(preview(), budgeted_generate, budget_prompt)
         state = await as_solver(artist)(state, generate)
         state.store.set("final", await current_sketch(state, image))
         return state
@@ -160,12 +159,12 @@ def _interactive_task(samples: list[Sample], image: str, token_limit: int, metad
                 token_limit=TokenLimit(tokens=token_limit, type="output"),
                 config=GenerateConfig(max_tokens=token_limit, temperature=0.95, reasoning_effort="low"),
                 metadata={**metadata, "renderer_image": image,
-                          "harness": "opencode-1.14.42", "reward": "final-visible-adherence-v1"})
+                          "harness": "pi-1.8.0", "reward": "final-visible-adherence-v1"})
 
 
 @task
 def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int = DEFAULT_TOKEN_LIMIT) -> Task:
-    """Run one OpenCode revision episode per JSONL brief using a verified renderer image."""
+    """Run one Pi revision episode per JSONL brief using a verified renderer image."""
     data = (ROOT / prompts).read_bytes()
     samples = []
     ids = set()
@@ -187,7 +186,7 @@ def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int 
 
 @task
 def p5js_interactive_200(image: str, token_limit: int = DEFAULT_TOKEN_LIMIT) -> Task:
-    """Evaluate OpenCode on the 200 frozen abstract-p5js-target-v1 briefs."""
+    """Evaluate Pi on the 200 frozen abstract-p5js-target-v1 briefs."""
     manifest = json.loads((BENCHMARK / "manifest.json").read_bytes())
     data = (BENCHMARK / "prompts.jsonl").read_bytes()
     digest = sha256(data).hexdigest()

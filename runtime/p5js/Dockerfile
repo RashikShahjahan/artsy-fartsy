@@ -23,5 +23,14 @@ COPY --from=opencode-install /opt/opencode /opt/opencode
 RUN ln -s /opt/opencode/node_modules/.bin/opencode /usr/local/bin/opencode
 USER artsy
 
+FROM library AS pi-install
+RUN npm install --prefix /opt/pi --no-audit --no-fund @earendil-works/pi-coding-agent@1.8.0
+
+FROM agent AS pi-agent
+COPY --from=pi-install /opt/pi /opt/pi
+USER root
+RUN ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi
+USER artsy
+
 # Keep the standalone render command as the default build target.
 FROM renderer

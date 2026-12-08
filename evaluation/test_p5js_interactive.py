@@ -1,4 +1,4 @@
-"""Revision environment regressions, including an opt-in real OpenCode transport test."""
+"""Revision environment regressions, including an opt-in real Pi transport test."""
 import io
 import json
 import os
@@ -25,6 +25,7 @@ SKETCH = "function setup(){pixelDensity(1);createCanvas(1920,1200);background(24
 class FrozenBenchmarkTests(unittest.TestCase):
     def test_all_cases_match_the_frozen_inputs_in_order(self):
         task = p5js_interactive_200(image="sha256:" + "a" * 64)
+        self.assertEqual(task.metadata["harness"], "pi-1.8.0")
         self.assertIsNone(task.turn_limit)
         self.assertEqual((task.token_limit, task.token_limit_type), (DEFAULT_TOKEN_LIMIT, "output"))
         rows = [json.loads(line) for line in (BENCHMARK / "prompts.jsonl").read_bytes().splitlines()]
@@ -85,8 +86,8 @@ class RevisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args for call in render.await_args_list], [(SKETCH, 97), ("bad()", 97)])
 
 
-@unittest.skipUnless(os.getenv("P5JS_OPENCODE_TEST_IMAGE"), "requires the pinned server renderer and OpenCode")
-class OpenCodeSmokeTest(unittest.TestCase):
+@unittest.skipUnless(os.getenv("P5JS_PI_TEST_IMAGE"), "requires the pinned server renderer and Pi")
+class PiSmokeTest(unittest.TestCase):
     def test_artist_can_preview_repeatedly_and_finish_in_plain_language(self):
         seen = []
         def artist(messages, tools, choice, config):
@@ -112,7 +113,7 @@ class OpenCodeSmokeTest(unittest.TestCase):
             caps.append(config.max_tokens)
             self.assertLessEqual(len(caps), 2)
             count = 18 if len(caps) == 1 else 12
-            output = ModelOutput.for_tool_call("artist", "read", {"filePath": "/home/artsy/sketch.js"})
+            output = ModelOutput.for_tool_call("artist", "read", {"path": "/home/artsy/sketch.js"})
             output.usage = ModelUsage(input_tokens=1200, output_tokens=count, total_tokens=1200 + count)
             return output
 
@@ -130,12 +131,8 @@ class OpenCodeSmokeTest(unittest.TestCase):
             names = {tool.name for tool in tools}
             turn = next(turns)
             if turn == "draft":
-                if "apply_patch" in names:
-                    return ModelOutput.for_tool_call("artist", "apply_patch", {
-                        "patchText": f"*** Begin Patch\n*** Add File: sketch.js\n+{bad}\n*** End Patch",
-                    })
                 return ModelOutput.for_tool_call("artist", "write", {
-                    "filePath": "/home/artsy/sketch.js", "content": bad,
+                    "path": "/home/artsy/sketch.js", "content": bad,
                 })
             if turn == "preview":
                 preview, = [name for name in names if name.endswith("preview")]
@@ -144,12 +141,8 @@ class OpenCodeSmokeTest(unittest.TestCase):
                 diagnostics = [m.text for m in messages if m.role == "tool"]
                 self.assertTrue(any("browser_exception" in text and "missingCircle" in text
                                     for text in diagnostics), str(diagnostics)[-1200:])
-                if "apply_patch" in names:
-                    return ModelOutput.for_tool_call("artist", "apply_patch", {
-                        "patchText": f"*** Begin Patch\n*** Update File: sketch.js\n@@\n-{bad}\n+{SKETCH}\n*** End Patch",
-                    })
-                return ModelOutput.for_tool_call("artist", "edit", {
-                    "filePath": "/home/artsy/sketch.js", "oldString": "missingCircle(", "newString": "circle(",
+                return ModelOutput.for_tool_call("artist", "write", {
+                    "path": "/home/artsy/sketch.js", "content": SKETCH,
                 })
             self.assertTrue(any(isinstance(part, ContentImage) for message in messages
                                 if isinstance(message.content, list) for part in message.content))
@@ -173,7 +166,7 @@ class OpenCodeSmokeTest(unittest.TestCase):
             prompts = root / "briefs.jsonl"
             prompts.write_text(json.dumps({"id": "circle", "prompt": "Draw one circle."}))
             sketch = root / "sketch.js"
-            task = p5js_interactive(str(prompts), os.environ["P5JS_OPENCODE_TEST_IMAGE"], token_limit=token_limit)
+            task = p5js_interactive(str(prompts), os.environ["P5JS_PI_TEST_IMAGE"], token_limit=token_limit)
             if draft is not None:
                 sketch.write_text(draft)
                 task.dataset[0].files = {"/home/artsy/sketch.js": str(sketch)}

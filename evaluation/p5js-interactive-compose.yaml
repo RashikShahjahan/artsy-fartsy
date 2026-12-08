@@ -3,4 +3,6 @@ services:
     extends:
       file: p5js-compose.yaml
       service: default
-    image: artsy-p5js-opencode:1.14.42-preview
+    image: artsy-p5js-pi:1.8.0
+    build:
+      target: pi-agent

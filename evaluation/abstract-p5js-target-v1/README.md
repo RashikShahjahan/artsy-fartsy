@@ -20,9 +20,9 @@ For the 100 method-specific briefs, also inspect whether the code implements the
 
 The manifest records the training and evaluation file hashes and lexical checks with the common output instructions removed. The audit found zero identical normalized briefs, zero shared IDs, and zero shared complete sentences of at least five words. The closest wording matches were reviewed. Named algorithms and related visual concepts intentionally recur. Keep these prompts out of future training pools.
 
-## Interactive OpenCode evaluation
+## Interactive Pi evaluation
 
-The Inspect task `p5js_interactive_200` runs one token-budgeted OpenCode episode per frozen brief. It verifies the JSONL against the benchmark manifest and preserves all 200 case IDs, their order, render seeds, and art instructions. It replaces the final sentence about returning JavaScript with the OpenCode file and preview instructions. Family and prompt-mode labels stay in the sample metadata. The artist may edit and preview repeatedly. The terminal score grades the saved file when the artist finishes or uses its output budget. The default is 32,768 generated tokens per brief. Override it with `-T token_limit=65536`.
+The Inspect task `p5js_interactive_200` runs one token-budgeted Pi episode per frozen brief. It verifies the JSONL against the benchmark manifest and preserves all 200 case IDs, their order, render seeds, and art instructions. It replaces the final sentence about returning JavaScript with the Pi file and preview instructions. Family and prompt-mode labels stay in the sample metadata. The artist may edit and preview repeatedly. The terminal score grades the saved file when the artist finishes or uses its output budget. The default is 32,768 generated tokens per brief. Override it with `-T token_limit=65536`.
 
 From `~/artsy-fartsy` on `rashik-dev`, use the pinned Inspect environment and configured Tinker credentials. Run the full evaluation in tmux.
 
@@ -33,5 +33,6 @@ image=$(.eval-venv/bin/python -c 'from training.p5js_render import prepare_rende
 docker compose -f evaluation/p5js-interactive-compose.yaml build
 .eval-venv/bin/inspect eval evaluation/p5js_interactive.py@p5js_interactive_200 \
   -T image="$image" --model "$artist" --model-role "grader=$artist" \
-  --extra-body '{"separate_reasoning":true}' --sandbox-prebuilt
+  --extra-body '{"separate_reasoning":true}' --sandbox-prebuilt \
+  --max-samples 4 --retry-on-error=1 --no-fail-on-error
 ```

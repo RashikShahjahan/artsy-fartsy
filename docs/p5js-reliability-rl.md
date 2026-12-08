@@ -1,10 +1,10 @@
 # RL environment for reliable first-frame p5.js sketches
 
-## Interactive OpenCode environment
+## Interactive Pi environment
 
-OpenCode receives an art brief and an empty workspace. It can use its sandbox tools to write and edit `/home/artsy/sketch.js`, and call `tools_preview` whenever it wants to inspect the first frame or a sketch error. Previews and final rendering use the same per-brief seed.
+Pi receives an art brief and an empty workspace. It can use its sandbox tools to write and edit `/home/artsy/sketch.js`, and call `mcp__tools__preview` whenever it wants to inspect the first frame or a sketch error. Previews and final rendering use the same per-brief seed.
 
-Each episode has a default budget of 32,768 artist output tokens, including reasoning and tool calls. Set `-T token_limit=65536` to change it. OpenCode can finish early. When it finishes or reaches the budget, the grader reads the current saved file. A preview is optional. An edit made after the last preview is the version that counts.
+Each episode has a default budget of 32,768 artist output tokens, including reasoning and tool calls. Set `-T token_limit=65536` to change it. Pi can finish early. When it finishes or reaches the budget, the grader reads the current saved file. A preview is optional. An edit made after the last preview is the version that counts.
 
 A missing, invalid, or failed sketch earns −1. An exactly uniform frame earns 0. For other frames, the image judge sees the brief and final PNG and awards visible adherence on the existing 0–4 rubric. The terminal reward is that score divided by four. The judge runs outside the artist’s budget. Worker failures retry the same source once. An unresolved worker or grading error fails the sample. Inspect records preview tool calls and the final source and frame used for scoring.
 
@@ -21,7 +21,7 @@ docker compose -f evaluation/p5js-interactive-compose.yaml build
   --sandbox-prebuilt --limit 1
 ```
 
-The integration tests use scripted responses with the real OpenCode binary and renderer. Run `P5JS_OPENCODE_TEST_IMAGE="$image" .eval-venv/bin/python -m unittest evaluation.test_p5js_interactive` after building the agent image.
+The integration tests use scripted responses with the real Pi binary and renderer. Run `P5JS_PI_TEST_IMAGE="$image" .eval-venv/bin/python -m unittest evaluation.test_p5js_interactive` after building the agent image.
 
 Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt paths resolve from the repository root. The environment produces scored episodes for inspection. The existing one-turn GRPO trainer has its own rollout format.
 
