@@ -245,7 +245,7 @@ class P5CookbookEnv(Env):
             f"stop/{termination}": 1,
             "p5js/completion_tokens": len(action),
             "p5js/rendered": int(result.image_sha256 is not None),
-            "p5js/usable": int(result.reward == 1),
+            "p5js/usable": int(result.status == "usable"),
             "p5js/elapsed_seconds": result.elapsed_seconds,
             "p5js/judged": int(result.adherence_score is not None),
             "p5js/visible_text": int(result.visible_text is True),
@@ -255,7 +255,7 @@ class P5CookbookEnv(Env):
                         for score in range(5)})
         metrics.update({f"p5js/status/{status}": int(result.status == status) for status in (
             "invalid_submission", "submission", "browser_exception", "execution_timeout", "memory_limit",
-            "canvas_contract", "blank", "off_brief", "usable",
+            "canvas_contract", "blank", "off_brief", "usable", "rendered",
         )})
         logs = {"status": result.status, "detail": result.detail, "seed": result.seed}
         if result.source_sha256:
@@ -286,6 +286,7 @@ class P5EnvFactory:
     render: Render
     judge: Judge | None = None
     code_judge: CodeJudge | None = None
+    runtime_only: bool = False
 
     @classmethod
     async def create(cls, service, render: Render, *, policy_renderer=None, judge_concurrency: int = 32):
@@ -308,5 +309,5 @@ class P5EnvFactory:
         if user_prompt is not None and user_prompt != expected_prompt:
             raise ValueError("The supplied user prompt differs from the abstract p5.js contract")
         episode = P5Episode(brief, expected_prompt, seed, render=self.render,
-                            judge=self.judge, code_judge=self.code_judge)
+                            judge=self.judge, code_judge=self.code_judge, runtime_only=self.runtime_only)
         return P5CookbookEnv(episode, self.policy_renderer)

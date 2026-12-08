@@ -18,7 +18,7 @@ class RewardCacheTests(unittest.IsolatedAsyncioTestCase):
         self.run_dir = Path(self.enterContext(TemporaryDirectory()))
         self.args = SimpleNamespace(
             run_dir=self.run_dir, seed=100, groups=1, group_size=2, concurrency=1,
-            update_groups=1, microbatch_tokens=None, learning_rate=1e-5, kl_beta=0.02,
+            update_groups=1, microbatch_tokens=None, learning_rate=1e-5, kl_beta=0.02, reward="code",
         )
         self.rows = [{"id": "draw", "prompt": "Draw a line."}]
         self.renderer = SimpleNamespace(
@@ -106,6 +106,20 @@ class RewardCacheTests(unittest.IsolatedAsyncioTestCase):
         await self.collect()
         self.assertEqual(grpo.read_json(path), summary)
         self.assertEqual(self.judge.await_count, 2)
+
+    async def test_switching_to_runtime_regrades_cached_frames_without_adherence_calls(self):
+        await self.collect()
+        self.factory = p5js_cookbook.P5EnvFactory(self.renderer, self.render, runtime_only=True)
+        contract = grpo.reward_contract("image-one", self.renderer, {}, "runtime")
+        outcomes = await self.collect(contract)
+        self.assertNotEqual(grpo.fingerprint(contract), grpo.fingerprint(self.contract))
+        for _, result in outcomes:
+            self.assertEqual((result["reward"], result["logs"]["status"]), (1, "rendered"))
+            self.assertEqual(result["metrics"]["p5js/judged"], 0)
+            self.assertEqual(result["metrics"]["p5js/usable"], 0)
+        self.assertEqual(self.judge.await_count, 2)
+        self.assertEqual(self.render.await_count, 2)
+        self.assertEqual(self.sampler.sample.await_count, 2)
 
     async def test_optimizer_refuses_mixed_grades_and_mismatched_commits(self):
         outcomes = await self.collect()

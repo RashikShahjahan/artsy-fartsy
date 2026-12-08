@@ -31,12 +31,20 @@ from training.run_store import atomic_json, atomic_text, run_lock
 
 
 PARENT = "tinker://4bbd4736-ba7d-5754-acca-ddf7819d8faa:train:0"
+DOUBLE_PASS_PARENT = "tinker://660f7c48-bf60-5afd-ad37-e9681365fc77:train:0"
 BENCHMARK = Path(__file__).resolve().parents[1] / "evaluation/abstract-p5js-target-v1/prompts.jsonl"
 LEGACY_POLICY_INPUT = {
     "tokenizer": "thinkingmachines/Inkling-2-Mini",
     "policy_suffix_sha256": "8ed5a29e9b681505438e5054d242710260af6ba9595933261f602a296a33abe5",
 }
 LEGACY_HOST_RENDERER = "7423ac5661cd175ac5087bede5b21b24e9b4b2be9c015c437c172949d9c8394c"
+# Prior code-graded commits may still need their sampler exported. Recognize
+# their exact implementation fingerprint only when reopening an existing update.
+PRE_RUNTIME_IMPLEMENTATION = {
+    "episode": "4fd05f98eb617617ca0f4943af4f78201cfc792aeea794ee635835bde9d6b52c",
+    "adapter": "0b93d5d54eda146afee46ffa65b1998fcd0f60036e865644e6f159fff15d837e",
+    "factory": "11e20ccaca96d9944d6943e500f94bf08aa5c1ffb942a1db5d1d694e48a26cb2",
+}
 
 
 def read_json(path):
@@ -61,6 +69,17 @@ def validate_parent(final, manifest):
         "effort": POLICY_EFFORT,
         "dataset_sha256": "b8f6f7a42fa44cb9ddb5eea05625940a40892cc1f41edae2b9bf5c7db1dd26dc",
     }
+    if final.get("state_path") == f"{DOUBLE_PASS_PARENT}/weights/double-pass-2k-20261129-step-125":
+        expected_final = {
+            "step": 125,
+            "state_path": f"{DOUBLE_PASS_PARENT}/weights/double-pass-2k-20261129-step-125",
+            "sampler_path": f"{DOUBLE_PASS_PARENT}/sampler_weights/double-pass-2k-20261129-final",
+            "optimizer_restore_verified": True,
+        }
+        expected_manifest.update(
+            model=POLICY_TOKENIZER,
+            dataset_sha256="952f901f645eaea7984dc35396aead9023ab323a4b9a52bc0eb09149b22780c1",
+        )
     for label, actual, expected in (
         ("checkpoint", final, expected_final), ("manifest", manifest, expected_manifest),
     ):
@@ -111,11 +130,8 @@ def fingerprint(value):
     return sha256(encoded.encode()).hexdigest()
 
 
-def reward_contract(image, renderer, packages):
-    return {
-        "version": p5js_env.CODE_REWARD_VERSION,
-        "min_adherence": p5js_env.MIN_ADHERENCE,
-        "judge": p5js_cookbook.code_judge_contract(renderer),
+def reward_contract(image, renderer, packages, mode="code"):
+    contract = {
         "render": {
             "image": image,
             "host_sha256": sha256(Path(p5js_render.__file__).read_bytes()).hexdigest(),
@@ -124,12 +140,20 @@ def reward_contract(image, renderer, packages):
         "implementation_sha256": {
             "episode": sha256(Path(p5js_env.__file__).read_bytes()).hexdigest(),
             "adapter": sha256(getsource(p5js_cookbook.P5CookbookEnv.step).encode()).hexdigest(),
-            "judge": sha256(getsource(p5js_cookbook.grade_code).encode()).hexdigest(),
-            "judge_parser": sha256(getsource(p5js_cookbook.parse_judgment).encode()).hexdigest(),
             "factory": sha256(getsource(p5js_cookbook.P5EnvFactory).encode()).hexdigest(),
             "extraction": sha256(getsource(p5js_cookbook.extract_code).encode()).hexdigest(),
         },
     }
+    if mode == "runtime":
+        return {**contract, "version": p5js_env.RUNTIME_REWARD_VERSION, "judge": "renderer"}
+    if mode != "code":
+        raise ValueError(f"Unknown reward mode: {mode}")
+    contract["implementation_sha256"].update(
+        judge=sha256(getsource(p5js_cookbook.grade_code).encode()).hexdigest(),
+        judge_parser=sha256(getsource(p5js_cookbook.parse_judgment).encode()).hexdigest(),
+    )
+    return {**contract, "version": p5js_env.CODE_REWARD_VERSION,
+            "min_adherence": p5js_env.MIN_ADHERENCE, "judge": p5js_cookbook.code_judge_contract(renderer)}
 
 
 def bind_sampling_manifest(path, config):
@@ -175,8 +199,10 @@ async def rollout(args, factory, sampler, policy_gate, group, draw, row, contrac
     source_path = directory / "sketch.js"
     frame_path = directory / "frame.png"
     frame_manifest = directory / "frame.json"
-    render_seed = args.seed + group
-    sample_seed = args.seed + group * args.group_size + draw
+    # The paired evaluation supplies its frozen per-brief seed. Training rows
+    # from load_prompts omit it and use independent draws within each group.
+    render_seed = row.get("seed", args.seed + group)
+    sample_seed = row.get("seed", args.seed + group * args.group_size + draw)
 
     async def cached_render(source, seed):
         source_bytes = source.encode("utf-8")
@@ -235,7 +261,8 @@ async def rollout(args, factory, sampler, policy_gate, group, draw, row, contrac
         (args.run_dir / "summary.json").unlink(missing_ok=True)
         result_path.unlink(missing_ok=True)
         grade = await env.step(sample["tokens"], extra={"stop_reason": sample["stop_reason"]})
-        if not grade.episode_done or grade.reward not in (-1, 0, 1):
+        allowed_rewards = (-1, 1) if contract["version"] == p5js_env.RUNTIME_REWARD_VERSION else (-1, 0, 1)
+        if not grade.episode_done or grade.reward not in allowed_rewards:
             raise ValueError(f"Invalid terminal result: {row['id']}")
         result = {**grade_key, "reward": grade.reward, "metrics": grade.metrics, "logs": grade.logs}
         atomic_json(result_path, result)
@@ -488,14 +515,21 @@ async def run(args):
         committed = committed_update(args.run_dir)
         if committed and "reward_fingerprint" not in committed[1] and legacy_image is None:
             raise ValueError("Committed optimizer update is missing its reward fingerprint")
+        if committed and "reward_fingerprint" not in committed[1] and args.reward != "code":
+            raise ValueError("Historical optimizer update used code grading. Use a new runtime run directory.")
         # Historical commits predate reward fingerprints. Keep their grades and summary intact.
         renderer = contract = identity = None
         if not committed or "reward_fingerprint" in committed[1]:
             renderer = make_policy_renderer()
-            contract = reward_contract(args.image, renderer, packages)
+            contract = reward_contract(args.image, renderer, packages, args.reward)
             identity = fingerprint(contract)
         if committed:
             path, checkpoint = committed
+            if contract is not None and args.reward == "code":
+                historical = {**contract, "implementation_sha256": {
+                    **contract["implementation_sha256"], **PRE_RUNTIME_IMPLEMENTATION}}
+                if checkpoint.get("reward_fingerprint") == fingerprint(historical):
+                    identity = checkpoint["reward_fingerprint"]
             validate_committed_update(checkpoint, identity)
             if args.no_update:
                 print(path.read_text(), flush=True)
@@ -510,16 +544,19 @@ async def run(args):
         activate_reward_contract(args.run_dir, contract)
         load_dotenv(".env")
         service = tinker.ServiceClient()
-        reference = await service.create_sampling_client(model_path=parent["sampler_path"])
+        reference = await service.create_sampling_client(model_path=parent["sampler_path"], base_model=POLICY_MODEL)
         render_gate = asyncio.Semaphore(args.render_concurrency)
 
         async def render(source, seed):
             async with render_gate:
                 return await render_sketch(source, seed, image=args.image)
 
-        factory = await P5EnvFactory.create(
-            service, render, policy_renderer=renderer, judge_concurrency=args.concurrency,
-        )
+        if args.reward == "runtime":
+            factory = P5EnvFactory(renderer, render, runtime_only=True)
+        else:
+            factory = await P5EnvFactory.create(
+                service, render, policy_renderer=renderer, judge_concurrency=args.concurrency,
+            )
         outcomes = await collect(args, factory, reference, rows, contract, legacy_image)
         if not args.no_update:
             await update(args, service, parent, reference, outcomes, identity)
@@ -531,6 +568,7 @@ def main():
     parser.add_argument("--parent-final", required=True, type=Path)
     parser.add_argument("--parent-manifest", required=True, type=Path)
     parser.add_argument("--run-dir", required=True, type=Path)
+    parser.add_argument("--reward", choices=("code", "runtime"), default="code")
     parser.add_argument("--image", required=True, help="Immutable verified renderer image ID")
     parser.add_argument("--groups", type=int, default=64)
     parser.add_argument("--group-size", type=int, default=4)

@@ -25,6 +25,24 @@ The integration tests use scripted responses with the real OpenCode binary and r
 
 Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt paths resolve from the repository root. The environment produces scored episodes for inspection. The existing one-turn GRPO trainer has its own rollout format.
 
+## Runtime-only pilot from the double-pass 2k SFT
+
+The runtime arm gives +1 for a verified first frame, including a uniform frame, and −1 for a confirmed submission or execution failure. Worker failures remain pending and a retry reuses saved completions. The training ledger records blank frames and browser exceptions separately. Only the held-out evaluation uses the visible-adherence judge.
+
+Run `bash training/p5js-runtime-pilot/run.sh` from `~/artsy-fartsy` in tmux on rashik-dev. Set `PILOT_PYTHON` to the interpreter with the pinned Inkling packages. Optional positional arguments select the training and evaluation output directories. Rerunning with the same directories resumes from saved samples and committed weights.
+
+The launcher uses the evaluated seed-20261129 double-pass SFT state and sampler. It requests the explicit free 65,536-context Inkling-2-Mini base for sampling, reference log probabilities, and the training update. The frozen 64 briefs come from the balanced 4k queue reserves and exclude the parent SFT and frozen benchmark. They cover ten visual families, with 32 visual and 32 method-specified briefs.
+
+| First pilot setting | Value |
+|---|---|
+| Update | 64 prompt groups × 4 completions, one full-batch optimizer step |
+| Adam | Learning rate 1e-5, betas 0.9 and 0.95, gradient norm cap 1.0 |
+| GRPO | Within-brief standardized reward, PPO clip 0.2, KL coefficient 0.02 against the frozen parent |
+| Sampling | Temperature 0.95, effort 0.2, up to 16,384 generated tokens, training seed 20261204 |
+| Concurrency | 8 sampling requests, 2 renders |
+
+The launcher reports the count of groups containing both runtime outcomes before the update. The paired evaluation then draws one completion per arm on each of the 200 frozen briefs using its original sampling and render seed. Read `comparison.json` for counts and paired changes in render success, visible 4/4, browser exceptions, and blanks, plus visible 4/4 on jointly rendered briefs. The training and evaluation directories retain the per-attempt records.
+
 Start from the reasoning-and-code SFT. It produced a first frame on 142 of 200 briefs, and the reviewer preferred it to base on 64 of 100 decisive blind picks. Train for a higher chance that one request returns a working sketch that visibly attempts the brief. The reviewer owns visual quality.
 
 ## Episode
