@@ -10,16 +10,17 @@ import sys
 from inspect_ai import Task, task
 from inspect_ai.agent import as_solver
 from inspect_ai.dataset import Sample
-from inspect_ai.model import ChatMessageSystem, ChatMessageUser, ContentImage, ContentText, GenerateConfig, get_model
+from inspect_ai.model import ChatMessageSystem, ChatMessageUser, ContentImage, ContentText, GenerateConfig, ModelOutput, get_model
 from inspect_ai.scorer import Score, Scorer, Target, mean, scorer
 from inspect_ai.solver import Generate, Solver, TaskState, solver
-from inspect_ai.util import TokenLimit, sample_limits
+from inspect_ai.tool import ToolFunction, ToolInfo, ToolParam, ToolParams
+from inspect_ai.util import TokenLimit, sample_limits, sandbox
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from evaluation.p5js import InvalidSketch, _read_sketch
+from evaluation.p5js import MAX_SOURCE, SKETCH_PATH, InvalidSketch, _read_sketch
 from evaluation.pi_agent import pi_artist
 from training.p5js_adherence import JUDGE_PROMPT, parse_judgment
 from training.p5js_render import IMAGE_ID, PINNED_IMAGE, render_sketch
@@ -36,14 +37,36 @@ python /opt/artsy/render.py --artsy-size --seed {seed} < sketch.js > frame.png
 Render errors appear in the bash output. You may finish whenever you are ready.
 When you finish or exhaust your token budget, the saved sketch.js is graded."""
 
-CONTRACT = """Create text-free abstract art as a single self-contained static p5.js 1.11.3
+ONE_WRITE_INSTRUCTIONS = """Call write exactly once with the complete sketch. Only write is available.
+The saved sketch.js is graded immediately after that call."""
+WRITE_TOOL = ToolInfo(
+    name="write",
+    description="Save the complete JavaScript sketch.",
+    parameters=ToolParams(
+        properties={
+            "path": ToolParam(type="string", enum=[SKETCH_PATH, "sketch.js"]),
+            "content": ToolParam(type="string", description="Complete JavaScript source"),
+        },
+        required=["path", "content"],
+    ),
+)
+
+ART_CONTRACT = """Create text-free abstract art as a single self-contained static p5.js 1.11.3
 global-mode sketch. Write /home/artsy/sketch.js. In setup() call pixelDensity(1)
 and createCanvas(1920, 1200). The renderer captures the first draw frame.
-""" + REVISION_INSTRUCTIONS
+"""
 
 
-def interactive_input(brief: str, seed: int) -> str:
-    return f"{brief}\n\n{CONTRACT.format(seed=seed)}"
+def delivery_instructions(seed: int, mode: str) -> str:
+    if mode == "interactive":
+        return REVISION_INSTRUCTIONS.format(seed=seed)
+    if mode == "one-write":
+        return ONE_WRITE_INSTRUCTIONS
+    raise ValueError("Mode must be interactive or one-write")
+
+
+def interactive_input(brief: str, seed: int, mode: str = "interactive") -> str:
+    return f"{brief}\n\n{ART_CONTRACT}{delivery_instructions(seed, mode)}"
 
 
 def frame_url(png: bytes) -> str:
@@ -100,6 +123,54 @@ def revision_loop(image: str) -> Solver:
     return solve
 
 
+def one_write_submission(output: ModelOutput) -> str:
+    if len(output.choices) != 1:
+        raise InvalidSketch("Expected exactly one model response.")
+    calls = output.message.tool_calls or []
+    if output.stop_reason not in {"tool_calls", "stop", "max_tokens"} or len(calls) != 1:
+        raise InvalidSketch("Expected exactly one complete write call.")
+    call, = calls
+    if call.type != "function" or call.function != "write" or call.parse_error:
+        raise InvalidSketch("Expected a valid write call.")
+    if set(call.arguments) != {"path", "content"}:
+        raise InvalidSketch("The write call requires path and content.")
+    path, content = call.arguments["path"], call.arguments["content"]
+    if path not in (SKETCH_PATH, "sketch.js") or not isinstance(content, str) or not content.strip():
+        raise InvalidSketch("Expected nonempty JavaScript at /home/artsy/sketch.js.")
+    try:
+        size = len(content.encode("utf-8"))
+    except UnicodeEncodeError as exc:
+        raise InvalidSketch("sketch.js is not valid UTF-8.") from exc
+    if size > MAX_SOURCE:
+        raise InvalidSketch(f"sketch.js exceeds {MAX_SOURCE} bytes.")
+    return content
+
+
+@solver
+def one_write(image: str) -> Solver:
+    async def solve(state: TaskState, generate: Generate) -> TaskState:
+        model = get_model()
+        output = await model.generate(
+            state.messages, tools=[WRITE_TOOL], tool_choice=ToolFunction("write"),
+            config=GenerateConfig(max_tokens=state.token_limit, parallel_tool_calls=False),
+        )
+        state.output = output
+        state.messages.append(output.message)
+        try:
+            content = one_write_submission(output)
+        except InvalidSketch as exc:
+            submission = await capture_submission(
+                state.metadata["brief"], state.metadata["seed"],
+                partial(render_sketch, image=image), "", str(exc),
+            )
+            state.store.set("final", record(submission))
+        else:
+            await sandbox().write_file(SKETCH_PATH, content)
+            state.store.set("final", await current_sketch(state, image))
+        return state
+    return solve
+
+
 @scorer(metrics=[mean()])
 def revision_reward(image: str | None = None) -> Scorer:
     async def score(state: TaskState, target: Target) -> Score:
@@ -140,22 +211,27 @@ def revision_reward(image: str | None = None) -> Scorer:
     return score
 
 
-def _interactive_task(samples: list[Sample], image: str, token_limit: int, metadata: dict) -> Task:
+def _interactive_task(samples: list[Sample], image: str, token_limit: int, metadata: dict,
+                      mode: str = "interactive", temperature: float = 0.95) -> Task:
     if not IMAGE_ID.fullmatch(image) or image == PINNED_IMAGE:
         raise ValueError("Use the immutable overlay ID from training.p5js_render.prepare_renderer_image()")
     if type(token_limit) is not int or token_limit < 1:
         raise ValueError("The output token limit must be a positive integer")
-    return Task(dataset=samples, solver=revision_loop(image), scorer=revision_reward(image),
+    delivery_instructions(0, mode)
+    episode = revision_loop(image) if mode == "interactive" else one_write(image)
+    return Task(dataset=samples, solver=episode, scorer=revision_reward(image),
                 sandbox=("docker", str(Path(__file__).with_name("p5js-interactive-compose.yaml"))),
                 token_limit=TokenLimit(tokens=token_limit, type="output"),
-                config=GenerateConfig(max_tokens=token_limit, temperature=0.95, reasoning_effort="low"),
+                config=GenerateConfig(max_tokens=token_limit, temperature=temperature, reasoning_effort="low"),
                 metadata={**metadata, "renderer_image": image,
-                          "harness": "pi-1.8.0", "reward": "final-visible-adherence-v1"})
+                          "harness": "pi-1.8.0" if mode == "interactive" else "inspect-one-write",
+                          "mode": mode, "reward": "final-visible-adherence-v1"})
 
 
 @task
-def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int = DEFAULT_TOKEN_LIMIT) -> Task:
-    """Run one Pi revision episode per JSONL brief using a verified renderer image."""
+def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int = DEFAULT_TOKEN_LIMIT,
+                     mode: str = "interactive", temperature: float = 0.95) -> Task:
+    """Evaluate each JSONL brief with interactive Pi or a single sketch write."""
     data = (ROOT / prompts).read_bytes()
     samples = []
     ids = set()
@@ -168,16 +244,17 @@ def p5js_interactive(prompts: str, image: str, seed: int = 42, token_limit: int 
         if type(render_seed) is not int or not 0 <= render_seed < 2**32:
             raise ValueError(f"Invalid render seed on line {index + 1}")
         ids.add(ident)
-        samples.append(Sample(id=ident, input=interactive_input(brief, render_seed),
+        samples.append(Sample(id=ident, input=interactive_input(brief, render_seed, mode),
                               metadata={"brief": brief, "seed": render_seed}))
     if not samples:
         raise ValueError("At least one art brief is required")
-    return _interactive_task(samples, image, token_limit, {"prompts_sha256": sha256(data).hexdigest()})
+    return _interactive_task(samples, image, token_limit, {"prompts_sha256": sha256(data).hexdigest()}, mode, temperature)
 
 
 @task
-def p5js_interactive_200(image: str, token_limit: int = DEFAULT_TOKEN_LIMIT) -> Task:
-    """Evaluate Pi on the 200 frozen abstract-p5js-target-v1 briefs."""
+def p5js_interactive_200(image: str, token_limit: int = DEFAULT_TOKEN_LIMIT,
+                         mode: str = "interactive", temperature: float = 0.95) -> Task:
+    """Evaluate either episode mode on the 200 frozen abstract-p5js-target-v1 briefs."""
     manifest = json.loads((BENCHMARK / "manifest.json").read_bytes())
     data = (BENCHMARK / "prompts.jsonl").read_bytes()
     digest = sha256(data).hexdigest()
@@ -195,9 +272,10 @@ def p5js_interactive_200(image: str, token_limit: int = DEFAULT_TOKEN_LIMIT) -> 
         samples.append(Sample(
             id=row["id"],
             input=prompt + "Write the complete JavaScript to /home/artsy/sketch.js.\n"
-            + REVISION_INSTRUCTIONS.format(seed=row["seed"]),
+            + delivery_instructions(row["seed"], mode),
             metadata={**metadata, "brief": row["prompt"]},
         ))
     if len(samples) != 200 or len({sample.id for sample in samples}) != 200:
         raise ValueError("Expected exactly 200 distinct frozen p5.js briefs")
-    return _interactive_task(samples, image, token_limit, {"benchmark": manifest["version"], "prompts_sha256": digest})
+    return _interactive_task(samples, image, token_limit, {"benchmark": manifest["version"], "prompts_sha256": digest},
+                             mode, temperature)

@@ -6,7 +6,7 @@ from importlib.util import find_spec
 from io import BytesIO
 from types import SimpleNamespace
 import unittest
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 if find_spec("inspect_ai") is None:
     raise unittest.SkipTest("Requires the Inkling training environment with the pi extra")
@@ -20,8 +20,8 @@ from PIL import Image
 import tinker
 from tinker_cookbook.renderers import ToolCall
 
-from training.p5js_cookbook import POLICY_EFFORT, make_policy_renderer
-from training.p5js_pi_policy import POLICY_CONTEXT, make_pi_policy
+from training.p5js_cookbook import make_policy_renderer
+from training.p5js_pi_policy import POLICY_CONTEXT, POLICY_EFFORT, make_pi_policy
 
 
 class PiPolicyTests(unittest.IsolatedAsyncioTestCase):
@@ -107,13 +107,51 @@ class PiPolicyTests(unittest.IsolatedAsyncioTestCase):
         prompt = SimpleNamespace(length=POLICY_CONTEXT - 3)
         renderer = SimpleNamespace(get_stop_sequences=lambda: [42],
                                    create_conversation_prefix_with_tools=lambda tools: [],
-                                   build_generation_prompt=lambda messages, effort: prompt)
+                                   build_generation_prompt=Mock(return_value=prompt))
         sequence = SimpleNamespace(tokens=[11], logprobs=None, stop_reason="length")
         sampler = SimpleNamespace(sample=AsyncMock(return_value=SimpleNamespace(sequences=[sequence])))
         policy = make_pi_policy(sampler, renderer, self.captures)
 
         with self.assertRaisesRegex(ValueError, "invalid log probabilities"):
             await policy.api.generate([ChatMessageUser(content="Draw art.")], [], "none",
-                                      GenerateConfig(max_tokens=100))
-        self.assertEqual(sampler.sample.await_args.args[2].max_tokens, 2)
+                                      GenerateConfig(max_tokens=100, temperature=0.95))
+        params = sampler.sample.await_args.args[2]
+        self.assertEqual(params.max_tokens, 2)
+        self.assertEqual(params.temperature, 1.0)
+        self.assertEqual(renderer.build_generation_prompt.call_args.kwargs["effort"], 0.3)
         self.assertEqual(self.captures["episode-a"], [])
+
+    async def test_eval_does_not_capture_prompts_and_preserves_turn_seed_schedule(self):
+        prompt = SimpleNamespace(length=15)
+        renderer = SimpleNamespace(
+            get_stop_sequences=lambda: [42],
+            create_conversation_prefix_with_tools=lambda tools: [],
+            build_generation_prompt=Mock(return_value=prompt),
+        )
+        sequence = SimpleNamespace(tokens=[42], logprobs=[-0.25], stop_reason="stop")
+        sampler = SimpleNamespace(sample=AsyncMock(return_value=SimpleNamespace(sequences=[sequence])))
+        train = make_pi_policy(sampler, renderer, self.captures)
+        evaluate = make_pi_policy(sampler, renderer, None, temperature=0.7)
+        for policy in (train, evaluate):
+            for _ in range(2):
+                await policy.api.generate([ChatMessageUser(content="Draw art.")], [],
+                                          "none", GenerateConfig(max_tokens=100))
+        params = [call.args[2] for call in sampler.sample.await_args_list]
+        self.assertEqual([p.temperature for p in params], [1, 1, 0.7, 0.7])
+        self.assertEqual([p.seed for p in params[:2]], [p.seed for p in params[2:]])
+        self.assertNotEqual(params[0].seed, params[1].seed)
+        self.assertIsNone(evaluate.api.captures)
+        self.assertEqual(evaluate.api.turns, {"episode-a": 2})
+
+    def test_malformed_native_tool_arguments_invalidate_the_action_batch(self):
+        renderer = SimpleNamespace(get_stop_sequences=lambda: [42])
+        policy = make_pi_policy(None, renderer, self.captures)
+        valid = ToolCall(id="1", function=ToolCall.FunctionBody(name="write", arguments='{"path":"sketch.js"}'))
+        for malformed in ('{"path":', '["sketch.js"]', "null"):
+            bad = ToolCall(id="2", function=ToolCall.FunctionBody(name="write", arguments=malformed))
+            with self.subTest(arguments=malformed), patch.object(policy.api, "_parse", return_value={
+                "role": "assistant", "content": "Finished", "tool_calls": [valid, bad],
+            }):
+                assistant = policy.api._assistant([11], 0, False)
+                self.assertEqual(assistant.content, "Finished")
+                self.assertIsNone(assistant.tool_calls)

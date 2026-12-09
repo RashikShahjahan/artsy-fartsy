@@ -16,12 +16,13 @@ from inspect_ai.tool import ToolCall, ToolChoice, ToolInfo
 import tinker
 from tinker_cookbook.renderers import Message, ToolCall as NativeToolCall
 
-from training.p5js_cookbook import POLICY_EFFORT, POLICY_TEMPERATURE
 from training.p5js_grpo import validate_logprobs
 
 
 POLICY_CONTEXT = 65_536
 POLICY_MAX_TOKENS = 32_768
+POLICY_EFFORT = 0.3
+POLICY_TEMPERATURE = 1.0
 
 
 @dataclass(frozen=True)
@@ -64,11 +65,13 @@ def _native_message(message: ChatMessage) -> Message:
 
 @modelapi("inkling-pi")
 class PiPolicyAPI(ModelAPI):
-    def __init__(self, model_name, sampler, renderer, captures):
+    def __init__(self, model_name, sampler, renderer, captures, temperature):
         super().__init__(model_name)
         self.sampler = sampler
         self.renderer = renderer
         self.captures = captures
+        self.temperature = temperature
+        self.turns: dict[str, int] = {}
         self.stop, = renderer.get_stop_sequences()
 
     def max_tokens(self) -> int:
@@ -131,11 +134,18 @@ class PiPolicyAPI(ModelAPI):
                 for part in native_content
             ]
         # Inkling starts numbering calls at zero in each response. Pi keeps a conversation history.
-        tool_calls = [
-            ToolCall(id=f"call_{turn}_{index}", function=call.function.name,
-                     arguments=json.loads(call.function.arguments))
-            for index, call in enumerate(parsed.get("tool_calls", []))
-        ]
+        tool_calls = []
+        for index, call in enumerate(parsed.get("tool_calls", [])):
+            try:
+                arguments = json.loads(call.function.arguments)
+            except (json.JSONDecodeError, TypeError):
+                arguments = None
+            if not isinstance(arguments, dict):
+                # A malformed native action batch cannot be passed to the tool runner.
+                tool_calls.clear()
+                break
+            tool_calls.append(ToolCall(id=f"call_{turn}_{index}", function=call.function.name,
+                                       arguments=arguments))
         return ChatMessageAssistant(content=content, tool_calls=tool_calls or None,
                                     model=self.model_name, source="generate")
 
@@ -147,10 +157,12 @@ class PiPolicyAPI(ModelAPI):
         if state is None:
             raise ValueError("Inkling Pi sampling requires an active Inspect sample")
         rollout_id = state.metadata.get("rollout_id")
-        if rollout_id not in self.captures:
+        if not isinstance(rollout_id, str) or (
+            self.captures is not None and rollout_id not in self.captures
+        ):
             raise ValueError("Inspect sample has no registered Inkling Pi rollout ID")
-        calls = self.captures[rollout_id]
-        turn = len(calls)
+        calls = self.captures[rollout_id] if self.captures is not None else None
+        turn = len(calls) if calls is not None else self.turns.get(rollout_id, 0)
         seed = state.metadata.get("sampling_seed", config.seed)
         if seed is not None:
             digest = sha256(f"{seed}:{turn}".encode()).digest()
@@ -164,15 +176,18 @@ class PiPolicyAPI(ModelAPI):
         cap = min(config.max_tokens or POLICY_MAX_TOKENS, capacity)
         params = tinker.SamplingParams(
             max_tokens=cap, stop=[self.stop], seed=seed,
-            temperature=POLICY_TEMPERATURE if config.temperature is None else config.temperature,
+            temperature=self.temperature,
             top_p=1.0 if config.top_p is None else config.top_p,
             top_k=-1 if config.top_k is None else config.top_k,
         )
         response = await self.sampler.sample(prompt, 1, params)
         sequence, = response.sequences
         tokens, logprobs = tuple(sequence.tokens), tuple(sequence.logprobs or ())
-        validate_logprobs(logprobs, len(tokens))
-        calls.append(PolicyCall(prompt=prompt, tokens=tokens, logprobs=logprobs))
+        if calls is not None:
+            validate_logprobs(logprobs, len(tokens))
+            calls.append(PolicyCall(prompt=prompt, tokens=tokens, logprobs=logprobs))
+        else:
+            self.turns[rollout_id] = turn + 1
 
         truncated = sequence.stop_reason == "length"
         message = self._assistant(sequence.tokens, turn, truncated)
@@ -186,7 +201,8 @@ class PiPolicyAPI(ModelAPI):
 
 
 def make_pi_policy(
-    sampler, renderer, captures: Mapping[str, list[PolicyCall]], *, model_name: str = "inkling-pi-policy",
+    sampler, renderer, captures: Mapping[str, list[PolicyCall]] | None, *,
+    model_name: str = "inkling-pi-policy", temperature: float = POLICY_TEMPERATURE,
 ) -> Model:
-    """Bind one sampler snapshot to the capture lists for an Inspect evaluation batch."""
-    return Model(PiPolicyAPI(model_name, sampler, renderer, captures), GenerateConfig(cache=False))
+    """Bind a sampler snapshot, optionally retaining native requests for training."""
+    return Model(PiPolicyAPI(model_name, sampler, renderer, captures, temperature), GenerateConfig(cache=False))

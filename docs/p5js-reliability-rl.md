@@ -27,7 +27,24 @@ Each JSONL row supplies `id`, `prompt`, and optionally `seed`. Relative prompt p
 
 ## Interactive GRPO
 
-Run from the repository root on `rashik-dev` in tmux. The following command starts with base Inkling-2-Mini on the free tier. It collects four independent Pi episodes per training brief and applies one group-relative update. The 200 frozen evaluation briefs are excluded by ID and normalized brief text.
+Use the settings from Cerebellum Labs’ [full run](https://github.com/Cerebellum-Labs-AI/kernel-optimization/blob/claude/practical-albattani-i6jffd/kopt/rl_full.sh), [training code](https://github.com/Cerebellum-Labs-AI/kernel-optimization/blob/claude/practical-albattani-i6jffd/kopt/rl.py) and [experiment notebook](https://github.com/Cerebellum-Labs-AI/kernel-optimization/blob/claude/practical-albattani-i6jffd/NOTES.md). The launcher overrides the Python defaults for batch size and learning rate.
+
+| Setting | Pi training default |
+|---|---|
+| Starting model | Base Inkling-2-Mini, LoRA rank 32 |
+| Collection round | 128 briefs × 4 independent episodes, one render seed per brief |
+| Sampling | Temperature 1.0, effort 0.3, 24,576 generated tokens across all artist turns |
+| Advantage | Terminal reward minus the brief’s mean reward. Omit tied groups from training and keep them in reported outcomes. |
+| Update | Shuffle retained episodes and use importance sampling in batches of 32, including the last partial batch. No KL penalty or PPO clipping by default. |
+| Adam | Learning rate `5e-5`, betas 0.9 and 0.95, epsilon `1e-8` |
+
+A round collects 512 episodes and takes up to 16 optimizer steps. Every sampled artist token gets its episode’s advantage. Earlier messages, tool results and images provide context with zero direct loss. Token microbatches control memory within a step.
+
+Cerebellum started from a checkpoint trained on repairs and optimized first attempts. Pi starts from base, can revise a saved sketch and receives the final image reward described above. Use their full-run budget from the start. They used 16,384 tokens for the first six rounds and then raised the cap.
+
+### Running one round
+
+Verify the checkout, prompt manifest and renderer on `rashik-dev` before launching in tmux from `~/artsy-fartsy`. The following smoke test collects 16 episodes without training. The example file has only 64 briefs.
 
 ```sh
 uv sync --project training/inkling --locked --extra pi
@@ -36,13 +53,89 @@ export TINKER_BASE_URL=https://tinker.thinkingmachines.dev/services/tinker-prod/
 image=$("$py" -c 'from training.p5js_render import prepare_renderer_image; print(prepare_renderer_image())')
 docker compose -f evaluation/p5js-interactive-compose.yaml build
 "$py" -m training.p5js_pi_grpo \
-  --prompts training/p5js-runtime-pilot/briefs.jsonl --groups 4 --group-size 4 \
-  --image "$image" --run-dir checkpoints/p5js-pi-grpo-base-step1
+  --prompts training/p5js-runtime-pilot/briefs.jsonl --groups 4 --no-update \
+  --image "$image" --run-dir checkpoints/p5js-pi-grpo-smoke
 ```
 
-Every draw for a brief shares its render seed. Each draw has an independent policy sampling seed and a 32,768-token output budget. The terminal image reward supplies the group-relative advantage to every sampled artist turn. The loss uses the sampler's actual token IDs and behavior log probabilities and preserves the full text and image context for each call. Shell output, PNG inputs and grader responses have zero direct loss. Each episode has equal weight. The frozen starting policy supplies the per-turn KL reference.
+For a training round, supply a verified JSONL manifest with 128 distinct briefs, omit `--groups` and `--no-update`, and use a new directory. The loader uses the first 128 rows and checks the whole file against the frozen 200 by ID and normalized text. Rerunning with the same settings reuses completed episodes. For the next round, pass the prior `final.json` to `--parent-final`, change the prompt manifest and seed, and use a fresh directory. This restores weights and Adam state. Each invocation runs one round.
 
-Use `--no-update` to collect and inspect rollouts first. Rerunning in the same directory reuses completed episodes. `final.json` records the training and sampler checkpoints. For a new update starting from a previous checkpoint, pass its `--parent-final`, a fresh output directory and the next batch of training briefs. Each invocation uses its starting weights as its KL reference.
+### Proposed experiments
+
+Run experiments 3 and 4 with one shared control. All three policies start independently from base Inkling-2-Mini. Keep the recipe above fixed. Evaluate untrained base in both modes as a reference.
+
+| Policy | Training episode | Training briefs | Evaluation |
+|---|---|---|---|
+| A | One submission, no preview or revision | Balanced random sample | One submission and interactive Pi |
+| B (shared control) | Interactive Pi | Same briefs in the same order as A | One submission and interactive Pi |
+| C | Interactive Pi | Enriched for differences between successful renders | One submission and interactive Pi |
+
+#### 3. Does training with revisions help when Pi has tools at inference?
+
+Compare **B against A with interactive Pi at evaluation**. This is the primary comparison. Evaluate A and B separately in single-submission mode to see whether either learns a better first draft. Report how much each policy gains when tools are available. A single submission is a fresh attempt with no feedback, independent of any intermediate file saved during Pi use.
+
+Use the same brief text, render seed, sampling seed schedule, output cap, final PNG grader and optimizer for both arms. In A, allow one complete write of `sketch.js` and stop before any tool feedback. In B, allow the usual Pi tools. Log preview reads, edits, actual tokens, renderer calls and elapsed time. If A costs less, require a predeclared noninferiority margin before claiming it preserves quality.
+
+Use `--mode one-write` for A and `--mode interactive` for B and C. One-write makes a single Inspect model request with only the write tool. It skips the Pi CLI so there is no automatic turn after the write. Both modes use the same sandbox, final renderer, scorer and training code. Their tool declarations and system context differ, so this measures the effect of the complete training setup. A missing, malformed or multiple write earns −1. A complete write at the token boundary is eligible for grading.
+
+#### 4. Does selecting briefs with varied visual outcomes improve the art?
+
+Compare **C against B with interactive Pi at evaluation**. Draw B’s schedule uniformly within each visual family and prompt mode. Screen a training-only candidate pool with four independent base Pi episodes per brief. Flag briefs with at least two nonuniform renders whose adherence scores differ by at least two points on the 0–4 scale. A crash alone never qualifies a brief.
+
+For C, draw half of each stratum from flagged candidates and fill the remaining slots uniformly from the unused candidates in that stratum. If too few qualify, fill the shortfall randomly and report the actual enrichment against B. Freeze both schedules before training. Use fresh policy draws and seeds for training. Count screening cost separately and report the fraction of tied groups, retained episodes and optimizer steps for each arm.
+
+Evaluate on ordinary held-out briefs. Check a blind sample of high- and low-scoring pairs to see whether the selection rule finds visible differences people care about. This design estimates the effect of selection for interactive training only. A fourth arm would be needed to measure whether selection works differently for one-write training.
+
+#### Screening and training commands
+
+Set `pool`, `dev` and `confirmation` to the three verified JSONL paths. Each candidate needs `id`, `prompt`, `visual_family` and `prompt_mode`. Each reserved row needs `id` and `prompt`. Separate related source material before screening. The schedule builder checks IDs and normalized text against the reserved files and the frozen 200. It cannot identify paraphrases.
+
+For six rounds of 128 briefs across 20 family and prompt-mode combinations, provide at least 39 distinct candidates per combination. Use a larger pool so selection can change which briefs appear. The 64-brief smoke input is too small. Keep the original candidate file unchanged between screening and schedule creation.
+
+```sh
+n=$("$py" -c 'import pathlib, sys; print(len(pathlib.Path(sys.argv[1]).read_bytes().splitlines()))' "$pool")
+root=checkpoints/pi-brief-selection
+"$py" -m training.p5js_pi_grpo --mode interactive --no-update \
+  --prompts "$pool" --groups "$n" --group-size 4 --seed 1000000 \
+  --image "$image" --run-dir "$root/screen"
+"$py" -m training.p5js_pi_schedule --candidates "$pool" \
+  --screening-run "$root/screen" --held-out "$dev" --held-out "$confirmation" \
+  --selection-seed 42 --training-seed 2000000 --rounds 6 --groups 128 \
+  --output-dir "$root/schedule"
+```
+
+Inspect `schedule/manifest.json` before training. It records each round’s seed, file hashes, priority shortfalls and actual share of flagged briefs. If both schedules have similar shares, there is little difference to test. Screening costs four extra episodes per candidate and its draws never supply gradients.
+
+Run each arm independently from base. These first-round examples use the manifest’s initial training seed.
+
+```sh
+"$py" -m training.p5js_pi_grpo --mode one-write --seed 2000000 --image "$image" \
+  --prompts "$root/schedule/random/round-001.jsonl" --run-dir "$root/A/001"
+"$py" -m training.p5js_pi_grpo --mode interactive --seed 2000000 --image "$image" \
+  --prompts "$root/schedule/random/round-001.jsonl" --run-dir "$root/B/001"
+"$py" -m training.p5js_pi_grpo --mode interactive --seed 2000000 --image "$image" \
+  --prompts "$root/schedule/enriched/round-001.jsonl" --run-dir "$root/C/001"
+```
+
+For round 2, use `round-002.jsonl`, seed `2000512` and a fresh `002` directory. Pass the previous checkpoint from the same arm, for example `--parent-final "$root/A/001/final.json"` for A. Use the manifest’s seeds for subsequent rounds. Each round’s `summary.json` reports outcomes, artist tokens, timing and attempted tool calls. Preview counts track bash calls mentioning the renderer, so a command running it multiple times counts once.
+
+### Checkpoint decisions
+
+Start with A and B. Their first six rounds require 6,144 training episodes combined. Reuse B’s checkpoints for C’s comparison. Six rounds across all three arms require 9,216 training episodes per training seed, excluding screening and evaluation. A full 30 rounds across all three would require 46,080. Run on `rashik-dev` in tmux after verifying the checkout, manifests and renderer.
+
+Use 60 fixed development briefs balanced across ten visual families and both prompt modes. Evaluate at baseline and every six rounds with matched seeds, temperature 0.7, effort 0.3 and a 24,576-token cap. The native comparison runner applies these settings to both modes. The standalone Inspect task has its own defaults. Split related briefs and source material together, keeping training, development, confirmation and the frozen 200 separate.
+
+```sh
+"$py" -m evaluation.p5js_pi_compare --prompts "$dev" --image "$image" \
+  --output-dir "$root/dev/base"
+for arm in A B C; do
+  "$py" -m evaluation.p5js_pi_compare --prompts "$dev" --image "$image" \
+    --checkpoint "$root/$arm/006/final.json" --output-dir "$root/dev/$arm-006"
+done
+```
+
+Each invocation writes `one-write.json`, `interactive.json` and Inspect logs. Pair rows by brief ID and check both seeds before comparing scores. A failed submission is scored. An incomplete evaluation has no mean reward. Use `--frozen-200` in place of `--prompts "$dev"` only for the final comparison.
+
+Use mean terminal reward per attempted brief for the two primary comparisons. Report 4/4 rate, render failures, token use and blind visual preference with ties. Separate infrastructure retries from artist failures. Use paired intervals by brief and replicate training seeds before attributing gains to training. Predeclare the minimum worthwhile gain, visual preference tolerance and confirmation sample size. Confirm promising changes on fresh briefs with Holm correction across decision tests. Keep the incumbent when evidence is inconclusive. Compare the selected policy with base once on the frozen 200.
 
 ## Runtime-only pilot from the double-pass 2k SFT
 
