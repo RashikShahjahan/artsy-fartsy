@@ -106,8 +106,7 @@ def render(d):
                          'axes.spines.left': False, 'axes.edgecolor': '#dce2e6',
                          'axes.labelcolor': '#425364', 'xtick.color': '#425364',
                          'ytick.color': '#425364', 'text.color': '#182c3c',
-                         'figure.facecolor': '#f7f9fb', 'axes.facecolor': '#f7f9fb',
-                         'svg.fonttype': 'none'})
+                         'figure.facecolor': '#f7f9fb', 'axes.facecolor': '#f7f9fb'})
     keys = ['base_12turns', 'sft_12turns', 'rlvr_12turns', 'rlhf300_12turns', 'rlhf1000_12turns']
     labels = ['Base', 'SFT', 'RLVR · 681', 'RLHF · 300', 'RLHF · 1,000']
     colors = ['#91a0ae', '#3978af', '#15958b', '#9370b5', '#d87535']
@@ -123,8 +122,7 @@ def render(d):
 
     def finish(fig, name, note):
         fig.text(.06, .065, note, fontsize=9, color='#526678', linespacing=1.6)
-        for ext in ['png', 'svg']:
-            fig.savefig(OUT / f'{name}.{ext}', dpi=180, bbox_inches='tight', pad_inches=.3)
+        fig.savefig(OUT / f'{name}.png', dpi=180, bbox_inches='tight', pad_inches=.3)
         saved.append(name)
         plt.close(fig)
 

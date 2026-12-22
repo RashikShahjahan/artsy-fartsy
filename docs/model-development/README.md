@@ -1,19 +1,19 @@
 # Model development: supporting charts
 
-Eight charts summarize the Qwen3.5-4B development experiments and the final SFT → RLVR → RLHF lineage. Each figure is available as a PNG for reports and an editable SVG for presentations. Numerical inputs and SHA-256 hashes of the source files are preserved in [data.json](data.json).
+Eight charts summarize the Qwen3.5-4B development experiments and the final SFT → RLVR → RLHF lineage. Each figure is available as a PNG. Numerical inputs and SHA-256 hashes of the source files are preserved in [data.json](data.json).
 
 The final comparison uses the same **150 hard GenAI-Bench prompts, mini-SWE harness, and 12-turn cap** for all five checkpoints. It completed on November 14, 2026. The final 1,000-prompt RLHF checkpoint completed update 32 after optimizer-state recovery; the experiment log's earlier pending status predates those artifacts.
 
 | Figure | What it supports | Files |
 |---|---|---|
-| 1. Final models | Delivery and normalized HPSv3 across base, SFT, RLVR, and both RLHF branches | [PNG](01-final-models.png) · [SVG](01-final-models.svg) |
-| 2. Final paired preferences | Matched-image wins and losses; near-even comparison between RLHF branches | [PNG](02-final-pairwise.png) · [SVG](02-final-pairwise.svg) |
-| 3. Category reliability | Delivery across counting/binding, spatial/composition, and comparison/logic | [PNG](03-category-reliability.png) · [SVG](03-category-reliability.svg) |
-| 4. Training progress | Selected SFT loss, expanded RLVR render rate, and final RLHF reward | [PNG](04-training-progress.png) · [SVG](04-training-progress.svg) |
-| 5. Early rank studies | Experiments 1–4: Luna ratings, original-model human review, expanded-data rank comparison | [PNG](05-rank-studies.png) · [SVG](05-rank-studies.svg) |
-| 6. Harness and supervision | Experiments 5–6: revised SFT, error-aware masking, and staged failure retries | [PNG](06-harness-and-loss-masking.png) · [SVG](06-harness-and-loss-masking.svg) |
-| 7. Intermediate RLVR | Experiment 8 batch sizes, second epoch, and Experiment 9 prompt expansion | [PNG](07-intermediate-rlvr.png) · [SVG](07-intermediate-rlvr.svg) |
-| 8. Development map | Experiments 1–10, the planned Experiment 7, and checkpoint initialization branches | [PNG](08-development-map.png) · [SVG](08-development-map.svg) |
+| 1. Final models | Delivery and normalized HPSv3 across base, SFT, RLVR, and both RLHF branches | [PNG](01-final-models.png) |
+| 2. Final paired preferences | Matched-image wins and losses; near-even comparison between RLHF branches | [PNG](02-final-pairwise.png) |
+| 3. Category reliability | Delivery across counting/binding, spatial/composition, and comparison/logic | [PNG](03-category-reliability.png) |
+| 4. Training progress | Selected SFT loss, expanded RLVR render rate, and final RLHF reward | [PNG](04-training-progress.png) |
+| 5. Early rank studies | Experiments 1–4: Luna ratings, original-model human review, expanded-data rank comparison | [PNG](05-rank-studies.png) |
+| 6. Harness and supervision | Experiments 5–6: revised SFT, error-aware masking, and staged failure retries | [PNG](06-harness-and-loss-masking.png) |
+| 7. Intermediate RLVR | Experiment 8 batch sizes, second epoch, and Experiment 9 prompt expansion | [PNG](07-intermediate-rlvr.png) |
+| 8. Development map | Experiments 1–10, the planned Experiment 7, and checkpoint initialization branches | [PNG](08-development-map.png) |
 
 ## Findings
 
